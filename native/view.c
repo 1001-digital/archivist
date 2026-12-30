@@ -18,7 +18,7 @@ void ipfs_linux_view(unsigned long parent,const char *url) {
     if(parent)gdk_set_allowed_backends("x11");
     gtk_init(NULL,NULL);
     GtkWidget *window=parent?gtk_plug_new(parent):gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_window_set_title(GTK_WINDOW(window),"IPFS Desktop · Artwork");
+    gtk_window_set_title(GTK_WINDOW(window),"Archivist · Artwork");
     gtk_window_set_default_size(GTK_WINDOW(window),680,680);
     WebKitWebContext *context=webkit_web_context_new_ephemeral();
     webkit_web_context_set_sandbox_enabled(context,TRUE);
