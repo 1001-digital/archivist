@@ -1,0 +1,1349 @@
+mod collections;
+use crate::{
+    chain::{self, Chain, TokenId, Work},
+    kubo::{self, Daemon, File, Node},
+    library::*,
+    preview::{Playback, TextPreview},
+    viewer::Viewer,
+};
+use anyhow::{Result, ensure};
+use rune::{AppHandle, Image, ImageCache, SharedWindowSpec, TextEdit, Tx, Waker, WindowHandle};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, Sender},
+    },
+    thread,
+    time::Duration,
+};
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+pub enum Tab {
+    Collections,
+    Files,
+    Gallery,
+    Activity,
+}
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Panel {
+    None,
+    Search,
+    Pin,
+    Settings,
+    Scope,
+    Review,
+    Sources,
+    Remove,
+    Detail,
+    Html,
+    HtmlNetwork,
+    Network,
+    Filter,
+    Account,
+    Collection,
+    DropCollection,
+}
+#[derive(Clone, Default)]
+pub struct Review {
+    pub page: usize,
+    pub source: Option<Source>,
+    pub rows: Vec<Work>,
+    pub selected: BTreeSet<usize>,
+    pub hidden: bool,
+    pub owned: BTreeSet<String>,
+    pub notes: String,
+    pub failed: Vec<(TokenId, String)>,
+    pub old: usize,
+    pub removed: usize,
+}
+impl Review {
+    pub fn groups(&self) -> std::collections::BTreeMap<(&str, &str), Vec<usize>> {
+        let mut groups = std::collections::BTreeMap::new();
+        for (i, w) in self.rows.iter().enumerate() {
+            if !self.hidden && !w.spam.is_empty() {
+                continue;
+            }
+            let Some(t) = &w.token else { continue };
+            groups
+                .entry((w.collection.as_str(), t.contract.as_str()))
+                .or_insert_with(Vec::new)
+                .push(i);
+        }
+        groups
+    }
+}
+pub struct State {
+    pub still: bool,
+    pub importing: bool,
+    recovered: HashSet<String>,
+    recovering: bool,
+    pub collection_page: usize,
+    pub action_contract: String,
+    thumbnails: Option<Sender<(String, String, Node)>>,
+    pub jobs_page: usize,
+    pub remove_idx: Option<usize>,
+    pub unsupported: HashSet<String>,
+    pub lib: Library,
+    pub db: Store,
+    pub snap: Snapshot,
+    pub node: Option<Node>,
+    pub h: AppHandle<State>,
+    pub tab: Tab,
+    pub panel: Panel,
+    pub input: TextEdit,
+    pub ids: TextEdit,
+    pub query: TextEdit,
+    pub rpc: TextEdit,
+    pub external: TextEdit,
+    pub api: TextEdit,
+    pub notice: String,
+    pub progress: String,
+    pub scan: Option<Arc<AtomicBool>>,
+    pub review: Review,
+    pub scope: Option<Source>,
+    pub filter: String,
+    pub page: usize,
+    pub reverse: bool,
+    pub view_idx: Option<usize>,
+    pub file: Option<File>,
+    pub folders: Vec<(File, Vec<File>)>,
+    pub icons: HashMap<&'static str, Image>,
+    pub images: HashMap<String, Image>,
+    pub cache: Option<ImageCache>,
+    pub player: Playback,
+    pub file_player: Option<Playback>,
+    pub file_path: String,
+    pub file_text: Option<TextPreview>,
+    pub file_message: String,
+    pub detached: Option<WindowHandle>,
+    pub pop_idx: Option<usize>,
+    pub waiting: HashSet<String>,
+    pub data: HashMap<String, Vec<u8>>,
+    pub root: PathBuf,
+    pub headless: bool,
+    revision: Arc<AtomicU64>,
+    sync: Option<Sender<u64>>,
+    worker: Option<thread::JoinHandle<()>>,
+    daemon: Arc<Mutex<Option<Daemon>>>,
+    pub key_value: String,
+    pub previewing: bool,
+    pub file_page: usize,
+}
+impl State {
+    pub fn new(
+        db: Store,
+        lib: Library,
+        root: PathBuf,
+        h: AppHandle<State>,
+        headless: bool,
+    ) -> Self {
+        let snap = Snapshot {
+            files: db.files().unwrap_or_default(),
+            ..Default::default()
+        };
+        let key_value = std::env::var("EVMNOW_API_KEY").unwrap_or_default();
+        let mut s = Self {
+            still: false,
+            importing: false,
+            recovered: HashSet::new(),
+            recovering: false,
+            thumbnails: None,
+            collection_page: 0,
+            action_contract: String::new(),
+            jobs_page: 0,
+            remove_idx: None,
+            unsupported: HashSet::new(),
+            input: TextEdit::new(""),
+            ids: TextEdit::new(""),
+            query: TextEdit::new(""),
+            rpc: TextEdit::new(&lib.settings.rpc).secure(),
+            external: TextEdit::new(lib.settings.external.clone()),
+            api: TextEdit::new(&key_value).secure(),
+            lib,
+            db,
+            root,
+            h,
+            headless,
+            snap,
+            node: None,
+            tab: Tab::Collections,
+            panel: Panel::None,
+            notice: String::new(),
+            progress: String::new(),
+            scan: None,
+            review: Review::default(),
+            scope: None,
+            filter: String::new(),
+            page: 0,
+            reverse: false,
+            view_idx: None,
+            file: None,
+            folders: vec![],
+            icons: HashMap::new(),
+            images: HashMap::new(),
+            cache: None,
+            player: Playback::default(),
+            file_player: None,
+            file_path: String::new(),
+            file_text: None,
+            file_message: String::new(),
+            detached: None,
+            pop_idx: None,
+            waiting: HashSet::new(),
+            data: HashMap::new(),
+            revision: Arc::default(),
+            sync: None,
+            worker: None,
+            daemon: Arc::default(),
+            key_value,
+            previewing: false,
+            file_page: 0,
+        };
+        if !headless {
+            s.start()
+        }
+        s
+    }
+    fn start(&mut self) {
+        let keeper = self.daemon.clone();
+        let dir = self.root.clone();
+        let h = self.h.clone();
+        let rev = self.revision.clone();
+        let (send, recv) = mpsc::channel::<u64>();
+        self.sync = Some(send);
+        let offline = std::env::var_os("ARCHIVIST_OFFLINE").is_some();
+        self.worker = Some(thread::spawn(move || {
+            let result = (|| -> Result<()> {
+                let db = Store::open(&dir.join("library.sqlite"))?;
+                let snap = Snapshot {
+                    files: db.files()?,
+                    ..Default::default()
+                };
+                let mut engine = Engine {
+                    db,
+                    local: Node(String::new()),
+                    snap,
+                    revision: rev.clone(),
+                };
+                loop {
+                    let generation = rev.load(Ordering::Acquire);
+                    if generation == u64::MAX {
+                        break;
+                    }
+                    {
+                        let mut process = keeper.lock().unwrap();
+                        if rev.load(Ordering::Acquire) == u64::MAX {
+                            break;
+                        }
+                        if !process.as_mut().is_some_and(Daemon::running) {
+                            let daemon = Daemon::start(&dir.join("kubo"), offline)?;
+                            let n = daemon.node.clone();
+                            engine.local = n.clone();
+                            *process = Some(daemon);
+                            h.update(move |s, _| s.node = Some(n));
+                        }
+                    }
+                    let library = engine.db.load()?;
+                    if let Err(e) = engine.reconcile(&library, generation, |snap| {
+                        let snap = snap.clone();
+                        h.update(move |s, _| {
+                            if s.revision.load(Ordering::Acquire) == generation {
+                                s.snap = snap;
+                                s.recover_pinned();
+                                s.load_thumbs()
+                            }
+                        });
+                    }) {
+                        h.update(move |s, _| s.notice = e.to_string())
+                    }
+                    match recv.recv_timeout(Duration::from_secs(30)) {
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        _ => while recv.try_recv().is_ok() {},
+                    }
+                }
+                Ok(())
+            })();
+            if let Err(e) = result {
+                h.update(move |s, _| {
+                    s.node = None;
+                    s.notice = format!("{e:#}")
+                })
+            }
+        }))
+    }
+    pub fn stop(&mut self) {
+        self.cancel_scan();
+        self.revision.store(u64::MAX, Ordering::Release);
+        self.sync = None;
+        self.file_player = None;
+        self.player = Playback::default();
+        // A remote copy may still be blocked on IO. Shut down only our own process.
+        drop(self.daemon.lock().unwrap().take());
+        if let Some(worker) = self.worker.take()
+            && worker.is_finished()
+        {
+            let _ = worker.join();
+        }
+    }
+    pub fn retry(&mut self) {
+        if self.worker.as_ref().is_some_and(|x| x.is_finished()) {
+            self.notice.clear();
+            self.revision.store(0, Ordering::Release);
+            self.start();
+            return;
+        }
+        let generation = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Some(ch) = &self.sync {
+            let _ = ch.send(generation);
+        }
+    }
+    pub fn save(&mut self) {
+        if self.headless {
+            return;
+        }
+        match self.db.save(&self.lib) {
+            Ok(()) => self.retry(),
+            Err(e) => {
+                self.notice = e.to_string();
+                if let Ok(saved) = self.db.load() {
+                    self.lib = saved
+                }
+            }
+        }
+    }
+    pub fn setup(&mut self, w: Waker) {
+        let cache = ImageCache::new(w);
+        macro_rules! icons{($($id:literal),*)=>{$(self.icons.insert($id,cache.svg(&include_bytes!(concat!("../assets/icons/",$id,".svg"))[..],18.,2.));)*}}
+        icons!(
+            "folder",
+            "file",
+            "search",
+            "plus",
+            "ellipsis",
+            "refresh-cw",
+            "arrow-up-right",
+            "maximize-2",
+            "chevron-left",
+            "chevron-right",
+            "chevron-down",
+            "play",
+            "pause",
+            "check",
+            "x",
+            "copy",
+            "settings",
+            "images",
+            "layout-grid",
+            "sliders-horizontal",
+            "activity",
+            "box",
+            "picture-in-picture-2",
+            "file-text",
+            "download",
+            "network",
+            "clock",
+            "hard-drive"
+        );
+        self.icons.insert(
+            "mark",
+            cache.svg(&include_bytes!("../assets/mark.svg")[..], 144., 2.),
+        );
+        self.cache = Some(cache);
+        self.decode();
+    }
+    pub fn sample(&mut self) {
+        if !self.headless {
+            return;
+        }
+        self.tab = Tab::Gallery;
+        self.snap.pins.push(Default::default());
+        for (i, color) in ["b64c23", "24394d", "ec9375", "82955b", "3045aa", "71555a"]
+            .iter()
+            .enumerate()
+        {
+            let name = ["Orbit", "Field", "Drift", "Atlas", "Forma", "Signal"][i];
+            let work = Work {
+                title: format!("{name} #{}", 42 + i),
+                image: name.into(),
+                collection: name.into(),
+                paths: vec![name.into()],
+                fingerprint: name.into(),
+                token: Some(TokenId {
+                    contract: format!("0x{:040x}", i + 1),
+                    id: (42 + i).to_string(),
+                    multi: false,
+                }),
+                ..Default::default()
+            };
+            use sha3::Digest;
+            let digest = sha3::Sha3_256::digest(name.as_bytes());
+            let cid = cid::Cid::new_v1(
+                0x55,
+                cid::multihash::Multihash::wrap(0x16, &digest).unwrap(),
+            )
+            .to_string();
+            let size = 20244 + (i as u64) * 890;
+            self.snap.files.insert(
+                name.into(),
+                File {
+                    cid: cid.clone(),
+                    name: format!("{name}.svg"),
+                    size,
+                    dir: false,
+                    mime: Some("image/svg+xml".into()),
+                },
+            );
+            self.snap.pins[0].insert(cid, self.lib.tag.clone());
+            self.snap.bytes += size;
+            self.lib.add(vec![work], None, Default::default());
+            let mut svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400'><rect width='400' height='400' fill='#{color}'/>"
+            );
+            for k in 0..52 {
+                svg += &format!(
+                    "<ellipse cx='200' cy='200' rx='175' ry='{}' transform='rotate({} 200 200)' fill='none' stroke='#fffad9' stroke-width='1.3'/>",
+                    30 + k * 2,
+                    k * (i + 3)
+                )
+            }
+            self.data.insert(name.into(), (svg + "</svg>").into_bytes());
+            self.decode();
+        }
+    }
+    pub fn show(&mut self, p: Panel, tx: &mut Tx) {
+        if p == Panel::Pin && self.importing || p == Panel::Account && self.scan.is_some() {
+            self.notice = "Finish or stop the current scan first.".into();
+            return;
+        }
+        if p == Panel::Pin && self.scan.is_some() && self.panel != Panel::Pin {
+            self.panel = Panel::Review;
+            return;
+        }
+        if p != Panel::HtmlNetwork {
+            self.file_player = None;
+        }
+        self.panel = p;
+        self.notice.clear();
+        match p {
+            Panel::Pin | Panel::Account => {
+                self.scope = None;
+                self.input.clear();
+                self.ids.clear();
+                tx.focus("address", false)
+            }
+            Panel::Settings => {
+                self.rpc = TextEdit::new(&self.lib.settings.rpc).secure();
+                self.external = TextEdit::new(&self.lib.settings.external);
+            }
+            Panel::Search => tx.focus("search-input", false),
+            _ => {}
+        }
+    }
+    pub fn goto(&mut self, t: Tab) {
+        if self.panel == Panel::Pin {
+            self.cancel_scan()
+        }
+        if t == Tab::Collections {
+            self.filter.clear();
+        }
+        self.tab = t;
+        self.panel = Panel::None;
+        self.view_idx = None;
+        self.file = None;
+        self.file_player = None;
+        self.file_text = None;
+        self.folders.clear();
+        self.notice.clear();
+        if self.pop_idx.is_none() {
+            self.player = Playback::default();
+        }
+        self.load_thumbs()
+    }
+    pub fn back(&mut self) {
+        if self.panel != Panel::None {
+            if self.panel == Panel::Pin {
+                self.cancel_scan()
+            }
+            self.panel = match self.panel {
+                Panel::HtmlNetwork => Panel::Html,
+                Panel::Html => {
+                    self.file_player = None;
+                    Panel::Detail
+                }
+                Panel::Detail => {
+                    self.file_text = None;
+                    Panel::None
+                }
+                _ => Panel::None,
+            }
+        } else if self.view_idx.is_some() {
+            self.goto(Tab::Gallery)
+        } else if self.tab == Tab::Gallery && !self.filter.is_empty() {
+            self.goto(Tab::Collections)
+        } else {
+            self.folders.pop();
+        }
+        self.notice.clear()
+    }
+    pub fn settings(&mut self) {
+        let ext = self.external.text.trim();
+        if !ext.is_empty()
+            && let Err(e) = kubo::local_url(ext)
+        {
+            self.notice = e.to_string();
+            return;
+        }
+        let rpc = self.rpc.text.trim();
+        if !url::Url::parse(rpc).is_ok_and(|url| {
+            url.scheme() == "https"
+                || url.scheme() == "http"
+                    && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+        }) {
+            self.notice = "Use HTTPS or a local Ethereum RPC URL".into();
+            return;
+        }
+        self.key_value = self.api.text.trim().to_owned();
+        self.lib.settings.rpc = rpc.into();
+        self.lib.settings.external = ext.into();
+        self.save();
+        self.panel = Panel::None;
+    }
+    pub fn cancel_scan(&mut self) {
+        self.importing = false;
+        if let Some(token) = self.scan.take() {
+            token.store(true, Ordering::Release)
+        }
+        self.progress.clear();
+        self.refresh_pending_player();
+    }
+    fn chain(&self) -> Chain {
+        let mut chain = Chain::new(self.lib.settings.rpc.clone(), self.key_value.clone());
+        chain.archive = Some(self.root.clone());
+        if let Some(stop) = &self.scan {
+            chain.stop = stop.clone();
+        }
+        chain
+    }
+    pub fn lookup(&mut self) {
+        let s = self.input.text.trim().to_owned();
+        if s.is_empty() {
+            self.notice = "Enter a CID, IPFS URL, address or ENS name.".into();
+            return;
+        }
+        let Some(node) = self.node.clone() else {
+            self.notice = "Wait for the local node to start.".into();
+            return;
+        };
+        self.cancel_scan();
+        self.notice.clear();
+        self.review = Review::default();
+        let token = Arc::new(AtomicBool::new(false));
+        self.scan = Some(token.clone());
+        self.progress = "Looking up address…".into();
+        let h = self.h.clone();
+        let c = self.chain();
+        thread::spawn(move || {
+            let res = (|| -> Result<(Option<File>, Option<Source>)> {
+                if let Some(path) = kubo::path(&s) {
+                    return Ok((Some(node.stat(&path)?), None));
+                }
+                ensure!(
+                    chain::address(&s) || s.to_lowercase().ends_with(".eth"),
+                    "Check your CID, IPFS URL or Ethereum address"
+                );
+                c.mainnet()?;
+                let addr = c.resolve(&s)?;
+                let source = match c.detect(&addr)? {
+                    Some((title, multi)) => Source {
+                        address: addr,
+                        title,
+                        account: false,
+                        multi,
+                    },
+                    None => Source {
+                        address: addr,
+                        title: s,
+                        account: true,
+                        multi: false,
+                    },
+                };
+                Ok((None, Some(source)))
+            })();
+            h.update(move |s, _| {
+                if token.load(Ordering::Acquire) {
+                    return;
+                }
+                s.scan = None;
+                s.progress.clear();
+                match res {
+                    Ok((f, src)) => {
+                        s.scope = src;
+                        s.file_text = None;
+                        s.file_message.clear();
+                        s.file = f;
+                        s.panel = if s.file.is_some() {
+                            Panel::Detail
+                        } else {
+                            Panel::Scope
+                        };
+                        s.previewing = true;
+                        s.load_thumbs();
+                    }
+                    Err(e) => s.notice = format!("{e:#}"),
+                }
+            })
+        });
+    }
+    pub fn queue_file(&mut self) {
+        if let Some(path) = kubo::path(&self.input.text) {
+            let name = path.rsplit('/').next().unwrap().to_owned();
+            let w = Work {
+                title: name,
+                paths: vec![path.clone()],
+                image: path.clone(),
+                fingerprint: path,
+                ..Default::default()
+            };
+            self.jobs_page = 0;
+            self.lib.add(vec![w], None, Default::default());
+            self.save();
+            self.goto(Tab::Activity)
+        }
+    }
+    pub fn pin_file(&mut self) {
+        let Some(f) = &self.file else { return };
+        let cid = f.cid.clone();
+        let name = f.name.clone();
+        let w = Work {
+            title: name,
+            paths: vec![cid.clone()],
+            image: cid.clone(),
+            fingerprint: cid.clone(),
+            ..Default::default()
+        };
+        self.jobs_page = 0;
+        self.lib.add(vec![w], None, Default::default());
+        let _ = self.db.cache(&cid, f);
+        self.snap.files.insert(cid, f.clone());
+        self.save();
+        self.goto(Tab::Activity)
+    }
+    pub fn retry_metadata(&mut self) {
+        if let Some(src) = self.review.source.clone() {
+            self.scan_inner(src, false, true)
+        }
+    }
+    pub fn scan(&mut self, src: Source, manual: bool) {
+        self.scan_inner(src, manual, false)
+    }
+    fn scan_inner(&mut self, src: Source, manual: bool, retry: bool) {
+        let Some(node) = self.node.clone() else {
+            self.notice = "The node is starting.".into();
+            return;
+        };
+        let explicit = if manual {
+            match chain::ids(&self.ids.text) {
+                Ok(list) => Some(list),
+                Err(e) => {
+                    self.notice = e.to_string();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let previous = if retry {
+            Some(self.review.clone())
+        } else {
+            None
+        };
+        self.cancel_scan();
+        self.progress = "Finding tokens…".into();
+        self.notice.clear();
+        self.panel = Panel::Review;
+        if !retry {
+            self.review = Review::default();
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.scan = Some(stop.clone());
+        let h = self.h.clone();
+        let c = self.chain();
+        let lib = self.lib.clone();
+        thread::spawn(move || {
+            let report = |msg: String| {
+                let cancel = stop.clone();
+                h.update(move |s, _| {
+                    if !cancel.load(Ordering::Acquire) {
+                        s.progress = msg
+                    }
+                })
+            };
+            let result = (|| -> Result<Review> {
+                c.mainnet()?;
+                let mut r = previous.unwrap_or_else(|| Review {
+                    source: Some(src.clone()),
+                    ..Default::default()
+                });
+                let (tokens, notes) = if retry {
+                    (
+                        std::mem::take(&mut r.failed)
+                            .into_iter()
+                            .map(|(t, _)| t)
+                            .collect(),
+                        r.notes.clone(),
+                    )
+                } else if let Some(ids) = explicit {
+                    (
+                        ids.into_iter()
+                            .map(|id| TokenId {
+                                contract: src.address.clone(),
+                                id,
+                                multi: src.multi,
+                            })
+                            .collect(),
+                        "Selected IDs".into(),
+                    )
+                } else {
+                    c.discover(&src.address, src.account, src.multi, report)?
+                };
+                r.notes = notes;
+                report(format!(
+                    "Found {} tokens · Reading collections…",
+                    tokens.len()
+                ));
+                let groups = if src.account {
+                    c.collection_names(&tokens)?
+                } else {
+                    HashMap::from([(src.address.clone(), src.title.clone())])
+                };
+                let known: HashSet<_> = lib
+                    .items
+                    .iter()
+                    .map(|e| (e.work.key(), e.work.fingerprint.clone()))
+                    .collect();
+                let batch_size = if retry { 1 } else { 12 };
+                for (i, chunk) in tokens.chunks(batch_size).enumerate() {
+                    chain::check(&stop)?;
+                    report(format!(
+                        "Reading artwork {} of {} · {} new works",
+                        i * batch_size + 1,
+                        tokens.len(),
+                        r.rows.len()
+                    ));
+                    let works = c.artworks(&node, chunk, &groups, retry || tokens.len() == 1)?;
+                    for (t, result) in chunk.iter().zip(works) {
+                        r.owned.insert(format!("{}:{}", t.contract, t.id));
+                        let name = groups.get(&t.contract).unwrap_or(&t.contract);
+                        match result {
+                            Ok(w) => {
+                                if known.contains(&(w.key(), w.fingerprint.clone())) {
+                                    r.old += 1;
+                                    continue;
+                                }
+                                if w.spam.is_empty() || manual {
+                                    r.selected.insert(r.rows.len());
+                                }
+                                r.rows.push(w)
+                            }
+                            Err(e) => r
+                                .failed
+                                .push((t.clone(), format!("{} #{} · {e}", name, t.id))),
+                        }
+                    }
+                }
+                if let Some(prev) = lib.accounts.get(&src.address) {
+                    r.removed = prev.difference(&r.owned).count()
+                }
+                Ok(r)
+            })();
+            h.update(move |s, _| {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                s.scan = None;
+                s.progress.clear();
+                match result {
+                    Ok(r) => {
+                        s.review = r;
+                        s.load_thumbs();
+                        if s.panel != Panel::Review {
+                            s.notice = "Scan finished. Review it in Activity.".into()
+                        }
+                    }
+                    Err(e) => s.notice = format!("{e:#}"),
+                }
+            })
+        });
+    }
+    pub fn accept(&mut self) {
+        let r = std::mem::take(&mut self.review);
+        let works = r
+            .selected
+            .iter()
+            .filter_map(|i| r.rows.get(*i).cloned())
+            .collect();
+        self.jobs_page = 0;
+        self.lib.add(works, r.source, r.owned);
+        self.select_account(String::new());
+    }
+    pub fn open_file(&mut self, f: File) {
+        let path = if let Some((folder, _)) = self.folders.last() {
+            format!("{}/{}", folder.cid, f.name)
+        } else {
+            // The Files list can replace a filename with its artwork title.
+            self.lib
+                .items
+                .iter()
+                .rev()
+                .flat_map(|e| &e.work.paths)
+                .find(|p| {
+                    self.snap
+                        .files
+                        .get(*p)
+                        .is_some_and(|item| item.cid == f.cid)
+                })
+                .cloned()
+                .unwrap_or_else(|| f.cid.clone())
+        };
+        self.open_asset(f, path)
+    }
+    pub fn open_asset(&mut self, f: File, path: String) {
+        self.notice.clear();
+        self.previewing = false;
+        if !f.dir {
+            self.panel = Panel::Detail;
+            self.file_path = self.snap.playback_path(&path);
+            self.file_text = None;
+            self.file_message.clear();
+            self.file = Some(f.clone());
+            self.load_thumbs();
+            if self.headless || f.image_type().is_some() {
+                return;
+            }
+            let Some(node) = self.file_node(&f.cid) else {
+                self.file_message = "Wait for the local node to start.".into();
+                return;
+            };
+            let h = self.h.clone();
+            let mut file = f;
+            self.file_message = "Reading file…".into();
+            thread::spawn(move || {
+                let result = crate::preview::inspect(&node, &mut file);
+                h.update(move |s, _| {
+                    if !matches!(s.panel, Panel::Detail | Panel::Html | Panel::HtmlNetwork)
+                        || s.previewing
+                        || !s
+                            .file
+                            .as_ref()
+                            .is_some_and(|current| current.cid == file.cid)
+                    {
+                        return;
+                    }
+                    s.file_message.clear();
+                    match result {
+                        Ok(Some(text)) => s.file_text = Some(text),
+                        Ok(None) if file.json() || file.html() => {
+                            s.file_message =
+                                "Source exceeds 8 MiB. Save a copy to read it in full.".into()
+                        }
+                        Ok(None) => {}
+                        Err(e) => s.file_message = format!("Could not preview file. {e}"),
+                    }
+                    s.file = Some(file);
+                });
+            });
+            return;
+        }
+        let Some(n) = self.file_node(&f.cid) else {
+            return;
+        };
+        let h = self.h.clone();
+        self.notice = "Opening directory…".into();
+        thread::spawn(move || {
+            let res = n.list(&f.cid);
+            h.update(move |s, _| match res {
+                Ok(v) => {
+                    s.folders.push((f, v));
+                    s.file_page = 0;
+                    s.notice.clear();
+                    s.panel = Panel::None
+                }
+                Err(e) => s.notice = e.to_string(),
+            })
+        });
+    }
+    pub fn file_node(&self, cid: &str) -> Option<Node> {
+        let root = self.folders.first().map_or(cid, |(f, _)| &f.cid);
+        if self.snap.pins.get(1).is_some_and(|p| p.contains_key(root))
+            && !self.snap.pins[0].contains_key(root)
+        {
+            return kubo::local_url(&self.lib.settings.external).ok().map(Node);
+        }
+        self.node.clone()
+    }
+    pub fn confirm_remove(&mut self, i: usize) {
+        self.remove_idx = Some(i);
+        self.panel = Panel::Remove
+    }
+    pub fn remove(&mut self) {
+        let Some(i) = self.remove_idx.take().filter(|&i| i < self.lib.items.len()) else {
+            return;
+        };
+        self.lib.items.remove(i);
+        self.save();
+        self.panel = Panel::None;
+        if self.view_idx == Some(i) || self.pop_idx == Some(i) {
+            self.view_idx = None;
+            self.player = Playback::default();
+            self.pop_idx = None;
+            if let Some(d) = self.detached.take() {
+                d.close()
+            }
+        } else if let Some(j) = self.pop_idx.as_mut()
+            && *j > i
+        {
+            *j -= 1
+        }
+    }
+    pub fn open_art(&mut self, i: usize) {
+        if self.pop_idx.is_some() {
+            if let Some(d) = &self.detached {
+                d.open()
+            }
+            return;
+        }
+        self.view_idx = Some(i);
+        self.still = false;
+        self.player.network = false;
+        self.play(i)
+    }
+    pub fn reattach(&mut self) {
+        if let Some(i) = self.pop_idx.take() {
+            self.view_idx = Some(i);
+            self.tab = Tab::Gallery;
+            self.panel = Panel::None;
+            self.h.open();
+            if let Some(d) = self.detached.take() {
+                // Keep the old X11 parent alive until Rune can move the native child.
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(500));
+                    d.close()
+                });
+            }
+        }
+    }
+    pub fn detach(&mut self) {
+        if let Some(i) = self.view_idx.take() {
+            self.pop_idx = Some(i);
+            let handle = self.h.open_shared_window(
+                SharedWindowSpec::new("player", "Artwork", (820., 820.), crate::ui::detached)
+                    .on_key(|s, e, tx| match e.key {
+                        rune::Key::Command('f') => {
+                            tx.toggle_full_screen();
+                            true
+                        }
+                        rune::Key::Escape | rune::Key::Command('w') => {
+                            s.reattach();
+                            true
+                        }
+                        _ => false,
+                    })
+                    .on_close_request(|s, _| {
+                        if s.pop_idx.is_some() {
+                            s.reattach();
+                            rune::CloseResponse::Defer
+                        } else {
+                            rune::CloseResponse::Close
+                        }
+                    })
+                    .on_open_failed(|s, why, _| {
+                        s.notice = format!("Could not open artwork window: {why}")
+                    })
+                    .on_close(|s: &mut State, _| {
+                        if let Some(i) = s.pop_idx.take() {
+                            s.view_idx = Some(i);
+                            s.tab = Tab::Gallery;
+                            s.panel = Panel::None;
+                        }
+                        s.detached = None;
+                    }),
+            );
+            self.detached = Some(handle);
+        }
+    }
+    pub fn play(&mut self, i: usize) {
+        let w = &self.lib.items[i].work;
+        if w.media().is_empty() && !w.issue.is_empty() {
+            self.player = Playback {
+                error: w.issue.clone(),
+                ..Default::default()
+            };
+            return;
+        }
+        let path = if self.still { &w.image } else { w.media() };
+        let cid = self
+            .snap
+            .files
+            .get(path)
+            .map_or(path, |f| &f.cid)
+            .to_owned();
+        self.load_player(
+            cid,
+            self.snap.playback_path(path),
+            false,
+            self.player.network,
+        )
+    }
+    pub fn play_html(&mut self, online: bool) {
+        let Some(file) = self.file.as_ref().filter(|f| f.html()) else {
+            return;
+        };
+        self.notice.clear();
+        let opening = self.panel == Panel::Detail;
+        self.panel = Panel::Html;
+        // Expanding the current work keeps the same JS session running.
+        if let Some(i) = self.view_idx.filter(|&i| {
+            let path = self.lib.items[i].work.media();
+            !self.still
+                && self.snap.files.get(path).is_some_and(|f| f.cid == file.cid)
+                && self.snap.playback_path(path) == self.file_path
+        }) {
+            if !opening || self.player.viewer.is_none() {
+                if !opening {
+                    self.player.network = online;
+                }
+                self.play(i);
+            }
+            return;
+        }
+        self.load_player(file.cid.clone(), self.file_path.clone(), true, online);
+    }
+    fn load_player(&mut self, cid: String, path: String, file: bool, network: bool) {
+        let node = self.file_node(&cid);
+        let playback = Playback {
+            network,
+            ..Default::default()
+        };
+        let player = if file {
+            self.file_player.insert(playback)
+        } else {
+            self.player = playback;
+            &mut self.player
+        };
+        if path.is_empty() {
+            player.error = if self.importing {
+                "Fetching artwork…"
+            } else {
+                "No playable media. Refresh the account to retry."
+            }
+            .into();
+            return;
+        }
+        if self.headless {
+            return;
+        }
+        let Some(node) = node else {
+            player.error = "Wait for the local node to start.".into();
+            return;
+        };
+        let request = player.request.clone();
+        let root = self.root.clone();
+        let h = self.h.clone();
+        thread::spawn(move || {
+            let result = crate::viewer::artwork(&node, &root, &cid, &path, network);
+            h.update(move |s, _| {
+                let player = if file {
+                    let Some(p) = s.file_player.as_mut() else {
+                        return;
+                    };
+                    p
+                } else {
+                    &mut s.player
+                };
+                if !Arc::ptr_eq(&request, &player.request) {
+                    return;
+                }
+                match result.and_then(Viewer::new) {
+                    Ok(v) => player.viewer = Some(v),
+                    Err(e) => player.error = e.to_string(),
+                }
+            })
+        });
+    }
+    pub fn gallery(&self) -> Vec<(usize, &Entry)> {
+        let mut seen = HashSet::new();
+        let term = self.query.text.to_lowercase();
+        let mut works: Vec<_> = self
+            .lib
+            .items
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, e)| {
+                let w = &e.work;
+                self.snap.is_art(w)
+                    && seen.insert(w.key())
+                    && !self.lib.hidden.contains_key(w.contract())
+                    && (self.filter.is_empty() || w.contract() == self.filter)
+                    && (self.lib.active_account.is_empty()
+                        || self
+                            .lib
+                            .accounts
+                            .get(&self.lib.active_account)
+                            .is_some_and(|set| set.contains(&w.key())))
+                    && (term.is_empty()
+                        || format!("{} {} {}", w.title, w.collection, w.key())
+                            .to_lowercase()
+                            .contains(&term)
+                        || self
+                            .snap
+                            .files
+                            .get(w.media())
+                            .is_some_and(|f| f.cid.to_lowercase().contains(&term)))
+            })
+            .collect();
+        // Prefer a token card for the same image, but keep distinct tokens and their history.
+        let mut images: HashSet<_> = works
+            .iter()
+            .filter(|(_, e)| e.work.token.is_some())
+            .filter_map(|(_, e)| self.snap.files.get(e.work.media()).map(|f| &f.cid))
+            .collect();
+        works.retain(|(_, e)| {
+            e.work.token.is_some()
+                || self
+                    .snap
+                    .files
+                    .get(&e.work.image)
+                    .is_some_and(|f| images.insert(&f.cid))
+        });
+        if self.reverse {
+            works.reverse()
+        }
+        works
+    }
+    pub fn load_thumbs(&mut self) {
+        let Some(n) = self.node.clone() else { return };
+        let mut keys = vec![];
+        if self.panel == Panel::Review {
+            keys.extend(
+                self.review
+                    .groups()
+                    .into_values()
+                    .flatten()
+                    .skip(50 * self.review.page)
+                    .take(50)
+                    .map(|i| self.review.rows[i].image.clone()),
+            );
+        }
+        if self.panel == Panel::Detail
+            && let Some(f) = &self.file
+            && !f.dir
+            && !f.html()
+            && !f.json()
+            && f.size <= 16 << 20
+        {
+            keys.push(f.cid.clone())
+        }
+        match self.tab {
+            Tab::Collections => {
+                let groups = self.collections();
+                let page = self
+                    .collection_page
+                    .min(groups.len().saturating_sub(1) / 60);
+                keys.extend(
+                    groups
+                        .into_iter()
+                        .skip(page * 60)
+                        .take(60)
+                        .map(|g| g.cover.to_owned()),
+                );
+            }
+            Tab::Gallery => {
+                keys.extend(
+                    self.gallery()
+                        .into_iter()
+                        .skip(self.page * 60)
+                        .take(60)
+                        .filter(|(_, e)| !e.paused)
+                        .map(|(_, e)| e.work.preview().to_owned()),
+                );
+                if let Some(w) = self.view_idx.and_then(|i| self.lib.items.get(i)) {
+                    keys.push(w.work.image.clone());
+                }
+            }
+            Tab::Files => {
+                let term = self.query.text.to_lowercase();
+                let mut visible = self.snap.visible(&self.lib);
+                visible.sort_by_cached_key(|(f, _)| (!f.dir, f.name.to_lowercase()));
+                if self.reverse {
+                    visible.reverse()
+                }
+                let shown: HashSet<_> = visible
+                    .into_iter()
+                    .filter(|(f, _)| {
+                        f.name.to_lowercase().contains(&term)
+                            || f.cid.to_lowercase().contains(&term)
+                    })
+                    .skip(self.file_page * 100)
+                    .take(100)
+                    .map(|(f, _)| f.cid)
+                    .collect();
+                for e in &self.lib.items {
+                    if !e.paused
+                        && self
+                            .snap
+                            .files
+                            .get(&e.work.image)
+                            .is_some_and(|f| shown.contains(&f.cid))
+                    {
+                        keys.push(e.work.image.clone())
+                    }
+                }
+            }
+            Tab::Activity => {}
+        }
+        if self.images.len() > 180 {
+            self.images.retain(|k, _| keys.contains(k))
+        }
+        let mut requests = vec![];
+        for k in keys {
+            if k.is_empty()
+                || self.images.contains_key(&k)
+                || self.waiting.contains(&k)
+                || self.data.contains_key(&k)
+                || self.unsupported.contains(&k)
+            {
+                continue;
+            }
+            if self
+                .snap
+                .files
+                .get(&k)
+                .is_some_and(|f| f.size > 16 << 20 || f.dir || f.json() || f.html())
+            {
+                continue;
+            }
+            if self.waiting.len() >= 160 {
+                break;
+            }
+            let cid = self
+                .snap
+                .files
+                .get(&k)
+                .map(|f| f.cid.clone())
+                .unwrap_or_else(|| k.clone());
+            let node = self.file_node(&cid).unwrap_or_else(|| n.clone());
+            self.waiting.insert(k.clone());
+            requests.push((k, cid, node));
+        }
+        if requests.is_empty() {
+            return;
+        }
+        let queue = self.thumbnails.get_or_insert_with(|| {
+            let (send, recv) = mpsc::channel::<(String, String, Node)>();
+            let recv = Arc::new(Mutex::new(recv));
+            for _ in 0..6 {
+                let h = self.h.clone();
+                let root = self.root.clone();
+                let recv = recv.clone();
+                thread::spawn(move || {
+                    loop {
+                        let job = recv.lock().unwrap().recv();
+                        let Ok((k, cid, n)) = job else { break };
+                        let result = if crate::media::location(&k) == "IPFS" {
+                            n.read("cat", &[("arg", &cid)], 16 << 20, 12)
+                        } else {
+                            crate::media::read(&root, &k, 16 << 20)
+                        };
+                        h.update(move |s, _| {
+                            s.waiting.remove(&k);
+                            if let Ok(data) = result {
+                                if crate::viewer::image(&data) {
+                                    s.data.insert(k, data);
+                                    s.decode();
+                                } else {
+                                    s.unsupported.insert(k);
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+            send
+        });
+        for request in requests {
+            let _ = queue.send(request);
+        }
+    }
+    pub fn decode(&mut self) {
+        if let Some(c) = &self.cache {
+            for (k, v) in self.data.drain() {
+                let img = if crate::viewer::svg(&v) {
+                    c.svg(v, 400., 1.)
+                } else {
+                    c.load_scaled(v, 400., 1.)
+                };
+                self.images.insert(k, img);
+            }
+        }
+    }
+}
+impl State {
+    pub fn export(&mut self, f: File) {
+        let Some(n) = self.file_node(&f.cid) else {
+            return;
+        };
+        let h = self.h.clone();
+        let Some(folder) =
+            directories::UserDirs::new().and_then(|u| u.download_dir().map(PathBuf::from))
+        else {
+            self.notice = "No Downloads folder found".into();
+            return;
+        };
+        self.notice = "Saving to Downloads…".into();
+        thread::spawn(move || {
+            let result = (|| -> Result<PathBuf> {
+                let cid = f.cid.parse::<cid::Cid>()?;
+                let ext = f
+                    .name
+                    .rsplit_once('.')
+                    .map(|(_, e)| e.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let ext = if f.json() {
+                    "json"
+                } else {
+                    match ext.as_str() {
+                        "jpg" | "jpeg" | "png" | "gif" | "webp" | "mp4" | "webm" | "mov"
+                        | "mp3" | "wav" | "flac" | "txt" | "json" | "pdf" | "glb" | "zip" => {
+                            ext.as_str()
+                        }
+                        _ => "bin",
+                    }
+                };
+                let dest = folder.join(format!("{cid}.{ext}"));
+                let url = format!("{}/api/v0/cat", n.0);
+                let mut stream = kubo::client(600)
+                    .post(url)
+                    .query("arg", &f.cid)
+                    .send_empty()?
+                    .into_body()
+                    .into_reader();
+                let mut out = std::fs::File::create_new(&dest)?;
+                if let Err(e) = std::io::copy(&mut stream, &mut out) {
+                    let _ = std::fs::remove_file(&dest);
+                    return Err(e.into());
+                }
+                Ok(dest)
+            })();
+            h.update(move |s, _| {
+                s.notice = match result {
+                    Ok(p) => format!("Saved {}", p.display()),
+                    Err(e) => e.to_string(),
+                }
+            })
+        });
+    }
+}

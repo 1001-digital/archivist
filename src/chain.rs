@@ -1,0 +1,1339 @@
+mod rpc;
+use crate::{
+    kubo::{self, Node},
+    media,
+};
+use anyhow::{Context, Result, anyhow, ensure};
+use base64::Engine;
+use ethabi::{ParamType, ethereum_types::U256};
+use rpc::RpcError;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha3::{Digest, Keccak256};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub fn address(s: &str) -> bool {
+    s.len() == 42 && s.starts_with("0x") && s[2..].bytes().all(|c| c.is_ascii_hexdigit())
+}
+pub fn ids(input: &str) -> Result<Vec<String>> {
+    let mut result = BTreeSet::new();
+    for piece in input.split(',') {
+        ensure!(
+            !piece.trim().is_empty()
+                && !piece.trim().starts_with('-')
+                && !piece.trim().ends_with('-'),
+            "Enter decimal token IDs"
+        );
+        let mut halves = piece.trim().split('-');
+        let a = U256::from_dec_str(halves.next().unwrap().trim())
+            .map_err(|_| anyhow!("Enter decimal token IDs"))?;
+        let b = if let Some(b) = halves.next() {
+            U256::from_dec_str(b.trim()).map_err(|_| anyhow!("Invalid range"))?
+        } else {
+            a
+        };
+        ensure!(
+            halves.next().is_none()
+                && a <= b
+                && b - a < U256::from(100000)
+                && result.len() + (b - a).as_usize() < 100000,
+            "Check the range. Select up to 100,000 tokens at once."
+        );
+        for i in 0..=(b - a).as_usize() {
+            result.insert(a + i);
+        }
+    }
+    Ok(result.into_iter().map(|n| n.to_string()).collect())
+}
+fn hash(data: impl AsRef<[u8]>) -> String {
+    hex::encode(Keccak256::digest(data.as_ref()))
+}
+fn namehash(s: &str) -> String {
+    let mut h = [0u8; 32];
+    for label in s.split('.').rev() {
+        h = Keccak256::new()
+            .chain_update(h)
+            .chain_update(Keccak256::digest(label))
+            .finalize()
+            .into();
+    }
+    hex::encode(h)
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TokenId {
+    pub contract: String,
+    pub id: String,
+    pub multi: bool,
+}
+impl TokenId {
+    pub fn url(&self) -> String {
+        format!(
+            "https://evm.now/address/{}/read#{}:{}",
+            self.contract,
+            if self.multi { "uri" } else { "tokenURI" },
+            self.id
+        )
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Work {
+    pub title: String,
+    pub collection: String,
+    pub token: Option<TokenId>,
+    pub paths: Vec<String>,
+    pub image: String,
+    pub animation: String,
+    pub spam: String,
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub issue: String,
+    pub fingerprint: String,
+}
+impl Work {
+    pub fn location(&self) -> &str {
+        self.asset_location(self.media())
+    }
+    pub fn image_location(&self) -> &str {
+        self.asset_location(&self.image)
+    }
+    fn asset_location(&self, path: &str) -> &str {
+        match media::location(path) {
+            "Onchain" if !self.origin.is_empty() => &self.origin,
+            other => other,
+        }
+    }
+    pub fn contract(&self) -> &str {
+        self.token.as_ref().map_or("", |t| &t.contract)
+    }
+    pub fn preview(&self) -> &str {
+        if self.image.is_empty() {
+            &self.animation
+        } else {
+            &self.image
+        }
+    }
+    pub fn pending(t: &TokenId, name: &str) -> Self {
+        Self {
+            title: format!("{name} #{}", t.id),
+            collection: name.to_owned(),
+            token: Some(t.clone()),
+            ..Default::default()
+        }
+    }
+    pub fn media(&self) -> &str {
+        if self.animation.is_empty() {
+            &self.image
+        } else {
+            &self.animation
+        }
+    }
+    pub fn key(&self) -> String {
+        if let Some(t) = &self.token {
+            format!("{}:{}", t.contract, t.id)
+        } else {
+            self.fingerprint.clone()
+        }
+    }
+}
+pub struct Chain {
+    pub url: String,
+    pub api: String,
+    agent: ureq::Agent,
+    pub archive: Option<std::path::PathBuf>,
+    use_index: bool,
+    indexed_names: std::sync::Mutex<HashMap<String, String>>,
+    indexed_uris: std::sync::Mutex<HashMap<(String, String), String>>,
+    pub stop: std::sync::Arc<AtomicBool>,
+    next_request: std::sync::Mutex<Option<std::time::Instant>>,
+    flagged: std::sync::Mutex<HashSet<(String, String)>>,
+}
+pub fn check(stop: &AtomicBool) -> Result<()> {
+    ensure!(!stop.load(Ordering::Relaxed), "Scan cancelled");
+    Ok(())
+}
+impl Chain {
+    pub fn new(url: String, api: String) -> Self {
+        Self {
+            url,
+            api,
+            agent: kubo::client(35),
+            archive: None,
+            use_index: true,
+            indexed_names: Default::default(),
+            indexed_uris: Default::default(),
+            stop: Default::default(),
+            next_request: Default::default(),
+            flagged: Default::default(),
+        }
+    }
+    pub fn mainnet(&self) -> Result<()> {
+        ensure!(
+            self.rpc("eth_chainId", json!([]))? == "0x1",
+            "Choose an Ethereum mainnet RPC endpoint"
+        );
+        Ok(())
+    }
+    fn call(&self, addr: &str, sig: &str, arg: &str) -> Result<Vec<u8>> {
+        let data = format!("0x{}{arg}", &hash(sig)[..8]);
+        let v = self.rpc("eth_call", json!([{"to":addr,"data":data},"latest"]))?;
+        let bytes = hex::decode(v.as_str().unwrap_or("").trim_start_matches("0x"))?;
+        ensure!(bytes.len() >= 32, "No response from {sig}");
+        Ok(bytes)
+    }
+    fn word(&self, addr: &str, sig: &str, arg: &str) -> Result<U256> {
+        Ok(U256::from_big_endian(&self.call(addr, sig, arg)?[..32]))
+    }
+    fn string(&self, addr: &str, sig: &str, arg: &str) -> Result<String> {
+        decode_string(self.call(addr, sig, arg)?)
+    }
+    pub fn resolve(&self, name: &str) -> Result<String> {
+        let s = name.trim().to_ascii_lowercase();
+        if address(&s) {
+            return Ok(s);
+        }
+        ensure!(
+            s.ends_with(".eth")
+                && s.is_ascii()
+                && s.split('.')
+                    .all(|l| !l.is_empty()
+                        && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
+            "Enter an IPFS CID, Ethereum address, or .eth name"
+        );
+        let h = namehash(&s);
+        let resolver = self.word(
+            "0x00000000000c2e074ec69a0dfb2997ba6c7d2e1e",
+            "resolver(bytes32)",
+            &h,
+        )?;
+        let account = self.word(&format!("0x{resolver:040x}"), "addr(bytes32)", &h)?;
+        ensure!(!account.is_zero(), "No Ethereum address");
+        Ok(format!("0x{account:040x}"))
+    }
+    pub fn detect(&self, addr: &str) -> Result<Option<(String, bool)>> {
+        let code = self.rpc("eth_getCode", json!([addr, "latest"]))?;
+        if code == "0x" {
+            return Ok(None);
+        }
+        let supports = |id: &str| {
+            self.word(addr, "supportsInterface(bytes4)", &format!("{id:0<64}"))
+                .is_ok_and(|v| v == 1.into())
+        };
+        let multi = supports("d9b67a26");
+        let name = self
+            .string(addr, "name()", "")
+            .unwrap_or_else(|_| format!("{}…{}", &addr[..8], &addr[36..]));
+        if multi || supports("80ac58cd") || code.as_str().is_some_and(|s| s.contains("63c87b56dd"))
+        {
+            Ok(Some((name, multi)))
+        } else {
+            Ok(None)
+        }
+    }
+    pub fn collection_names(&self, tokens: &[TokenId]) -> Result<HashMap<String, String>> {
+        let contracts = tokens
+            .iter()
+            .map(|t| t.contract.as_str())
+            .collect::<BTreeSet<_>>();
+        let mut names = self.indexed_names.lock().unwrap().clone();
+        let calls = contracts
+            .into_iter()
+            .filter(|addr| !names.contains_key(*addr))
+            .map(|addr| (addr, "name()", String::new()))
+            .collect::<Vec<_>>();
+        for group in calls.chunks(40) {
+            check(&self.stop)?;
+            // A failing name() call should not make a whole account unbrowsable.
+            let Ok(results) = self.read_many(group) else {
+                continue;
+            };
+            for ((addr, _, _), res) in group.iter().zip(results) {
+                if let Ok(name) = res.and_then(decode_string)
+                    && !name.trim().is_empty()
+                {
+                    names.insert((*addr).to_owned(), name);
+                }
+            }
+        }
+        Ok(names)
+    }
+    fn token_uris(&self, tokens: &[TokenId]) -> Result<Vec<Result<String>>> {
+        let calls = tokens
+            .iter()
+            .map(|t| {
+                let id = U256::from_dec_str(&t.id).map_err(|_| anyhow!("Bad token ID"))?;
+                let sig = if t.multi {
+                    "uri(uint256)"
+                } else {
+                    "tokenURI(uint256)"
+                };
+                Ok((t.contract.as_str(), sig, format!("{id:064x}")))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(self
+            .read_many(&calls)?
+            .into_iter()
+            .map(|r| r.and_then(decode_string))
+            .collect())
+    }
+    pub fn artworks(
+        &self,
+        node: &Node,
+        tokens: &[TokenId],
+        names: &HashMap<String, String>,
+        retry: bool,
+    ) -> Result<Vec<Result<Work>>> {
+        let uris = self.token_uris(tokens)?;
+        // Keep IPFS concurrency bounded and preserve review order regardless of response order.
+        let mut results = Vec::with_capacity(tokens.len());
+        let mut pending = tokens.iter().zip(uris);
+        while results.len() < tokens.len() {
+            check(&self.stop)?;
+            std::thread::scope(|scope| {
+                let jobs = pending
+                    .by_ref()
+                    .take(6)
+                    .map(|(t, uri)| {
+                        let name = names.get(&t.contract).unwrap_or(&t.contract);
+                        scope.spawn(move || self.fetch_work(node, t, name, uri, retry))
+                    })
+                    .collect::<Vec<_>>();
+                for job in jobs {
+                    results.push(
+                        job.join()
+                            .unwrap_or_else(|_| Err(anyhow!("Could not read token metadata"))),
+                    );
+                }
+            });
+        }
+        Ok(results)
+    }
+    fn fetch_work(
+        &self,
+        node: &Node,
+        t: &TokenId,
+        name: &str,
+        uri: Result<String>,
+        retry: bool,
+    ) -> Result<Work> {
+        let mint = match uri {
+            Ok(uri) if !uri.is_empty() => uri,
+            _ => self
+                .indexed_uris
+                .lock()
+                .unwrap()
+                .get(&(t.contract.clone(), t.id.clone()))
+                .cloned()
+                .context("Token URI unavailable")?,
+        };
+        let mut w = match self.metadata(node, t, name, &mint, retry) {
+            Ok(w) => w,
+            Err(e) => {
+                // Keep the IPFS request alive even if the initial read timed out.
+                let Some(path) = kubo::path(&expand(
+                    &mint,
+                    U256::from_dec_str(&t.id).unwrap_or_default(),
+                )) else {
+                    return Err(e);
+                };
+                let mut w = Work::pending(t, name);
+                w.issue = "Waiting for IPFS metadata".into();
+                w.paths.push(path);
+                w
+            }
+        };
+        if let Some(root) = &self.archive {
+            store_art(root, &mut w);
+        }
+        Ok(w)
+    }
+
+    // One RPC producer and eight fetches in flight. A slow IPFS object must
+    // not block unrelated onchain or web artwork from reaching the gallery.
+    pub fn portfolio(
+        &self,
+        node: &Node,
+        tokens: &[TokenId],
+        names: &HashMap<String, String>,
+        mut publish: impl FnMut(Vec<Work>, usize),
+    ) -> Result<usize> {
+        use std::{
+            sync::{Mutex, mpsc},
+            time::{Duration, Instant},
+        };
+        let mut missing = 0;
+        let (send, recv) = mpsc::sync_channel(16);
+        let jobs = Mutex::new(recv);
+        std::thread::scope(|scope| -> Result<()> {
+            let (output, results) = mpsc::channel();
+            let producer = scope.spawn(move || -> Result<()> {
+                for chunk in tokens.chunks(12) {
+                    check(&self.stop)?;
+                    for pair in chunk.iter().zip(self.token_uris(chunk)?) {
+                        send.send(pair).map_err(|_| anyhow!("Scan cancelled"))?;
+                    }
+                }
+                Ok(())
+            });
+            for _ in 0..8 {
+                let jobs = &jobs;
+                let output = output.clone();
+                scope.spawn(move || {
+                    loop {
+                        let job = jobs.lock().unwrap().recv();
+                        let Ok((t, uri)) = job else { break };
+                        if check(&self.stop).is_err() {
+                            continue;
+                        }
+                        let name = names.get(&t.contract).unwrap_or(&t.contract);
+                        let w = self
+                            .fetch_work(node, t, name, uri, false)
+                            .unwrap_or_else(|_| {
+                                let mut w = Work::pending(t, name);
+                                w.issue =
+                                    "Metadata unavailable. Refresh the account to retry.".into();
+                                w
+                            });
+                        if output.send(w).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(output);
+            let mut last = Instant::now();
+            let mut batch = Vec::new();
+            let mut done = 0;
+            loop {
+                let result = results.recv_timeout(Duration::from_millis(300));
+                let closed = matches!(result, Err(mpsc::RecvTimeoutError::Disconnected));
+                if let Ok(work) = result {
+                    missing += usize::from(work.media().is_empty());
+                    done += 1;
+                    batch.push(work);
+                }
+                if !batch.is_empty()
+                    && (closed
+                        || done == 1
+                        || batch.len() >= 24
+                        || last.elapsed().as_millis() > 500)
+                {
+                    publish(std::mem::take(&mut batch), done);
+                    last = Instant::now();
+                }
+                if closed {
+                    break;
+                }
+            }
+            producer
+                .join()
+                .map_err(|_| anyhow!("Could not read token URIs"))?
+        })?;
+        check(&self.stop)?;
+        Ok(missing)
+    }
+
+    fn metadata(
+        &self,
+        node: &Node,
+        t: &TokenId,
+        collection: &str,
+        mint: &str,
+        retry: bool,
+    ) -> Result<Work> {
+        let id = U256::from_dec_str(&t.id).map_err(|_| anyhow!("Bad token ID"))?;
+        let uri = expand(mint, id);
+        let mut root = media::resolve(&uri, None).context("Unsupported token URI")?;
+        let location = media::location(&root);
+        let bytes = if location == "IPFS" {
+            if retry {
+                node.cat(&root, 8 << 20)?
+            } else {
+                node.read("cat", &[("arg", &root)], 8 << 20, 12)?
+            }
+        } else if root.starts_with("data:") {
+            media::inline(&root, 8 << 20)?
+        } else {
+            let (body, effective) = media::download(&root, 8 << 20, if retry { 35 } else { 12 })?;
+            root = effective;
+            body
+        };
+        let mut w = parse_metadata(t, collection, root, location, bytes)?;
+        if self
+            .flagged
+            .lock()
+            .unwrap()
+            .contains(&(t.contract.clone(), t.id.clone()))
+        {
+            w.spam = "Flagged by EVM.NOW".into()
+        }
+        Ok(w)
+    }
+    pub fn discover(
+        &self,
+        addr: &str,
+        owner: bool,
+        multi: bool,
+        report: impl Fn(String),
+    ) -> Result<(Vec<TokenId>, String)> {
+        let stop = &*self.stop;
+        if self.use_index {
+            report("Checking EVM.NOW…".into());
+            match self.index(addr, owner, multi, stop) {
+                Ok(items) => {
+                    return Ok((items, "EVM.NOW index · coverage depends on indexing".into()));
+                }
+                Err(_) => report("Index unavailable. Checking Ethereum…".into()),
+            }
+        }
+        check(stop)?;
+        if !owner
+            && !multi
+            && let Ok(count) = self.word(addr, "totalSupply()", "")
+            && count <= U256::from(1_000_000)
+            && !count.is_zero()
+        {
+            let mut list = Vec::new();
+            for i in 0..count.as_usize() {
+                check(stop)?;
+                if i % 20 == 0 {
+                    report(format!("Reading token {i} of {count}"))
+                }
+                let Ok(id) = self.word(addr, "tokenByIndex(uint256)", &format!("{i:064x}")) else {
+                    break;
+                };
+                list.push(TokenId {
+                    contract: addr.into(),
+                    multi,
+                    id: id.to_string(),
+                });
+            }
+            if list.len() == count.as_usize() {
+                return Ok((list, "Contract enumeration".into()));
+            }
+        }
+        self.logs(addr, owner, multi, stop, report)
+    }
+    fn index(
+        &self,
+        addr: &str,
+        owner: bool,
+        multi: bool,
+        stop: &AtomicBool,
+    ) -> Result<Vec<TokenId>> {
+        let endpoint = if owner {
+            format!("address/{addr}/owned-tokens")
+        } else {
+            format!("tokens/{addr}")
+        };
+        let mut out = BTreeSet::new();
+        let mut cursor = String::new();
+        let mut visited = HashSet::new();
+        loop {
+            check(stop)?;
+            let mut req = self.agent.get(format!("https://api.evm.now/{endpoint}"));
+            if !self.api.is_empty() {
+                req = req.header("x-api-key", &self.api);
+            }
+            if owner {
+                req = req.query("pageSize", "100");
+            }
+            if !cursor.is_empty() {
+                req = req.query("cursor", &cursor)
+            }
+            let mut page: Value = req
+                .call()?
+                .body_mut()
+                .with_config()
+                .limit(32 << 20)
+                .read_json()?;
+            if page["data"].is_object() {
+                page = page["data"].take()
+            }
+            if !owner {
+                ensure!(
+                    page["status"] == "completed" || page["status"] == "done",
+                    "Collection index incomplete"
+                )
+            }
+            let items = page[if owner { "items" } else { "tokens" }]
+                .as_array()
+                .context("No tokens")?;
+            for item in items {
+                let contract = if owner {
+                    item["contract"]["address"]
+                        .as_str()
+                        .context("Missing contract")?
+                } else {
+                    addr
+                };
+                ensure!(address(contract), "Invalid contract");
+                let multi = if owner {
+                    item["contract"]["tokenStandard"]
+                        .to_string()
+                        .contains("1155")
+                } else {
+                    multi
+                };
+                let id = item["tokenId"].as_str().context("Missing id")?;
+                ensure!(U256::from_dec_str(id).is_ok(), "Invalid token");
+                if let Some(name) = item["contract"]["name"]
+                    .as_str()
+                    .filter(|n| !n.trim().is_empty())
+                {
+                    self.indexed_names
+                        .lock()
+                        .unwrap()
+                        .insert(contract.to_lowercase(), name.to_owned());
+                }
+                if let Some(uri) = item["token"]["tokenUri"].as_str().filter(|u| !u.is_empty()) {
+                    self.indexed_uris
+                        .lock()
+                        .unwrap()
+                        .insert((contract.to_lowercase(), id.into()), uri.to_owned());
+                }
+                if item["isSpam"] == true || item["contract"]["isSpam"] == true {
+                    self.flagged
+                        .lock()
+                        .unwrap()
+                        .insert((contract.to_lowercase(), id.into()));
+                }
+                out.insert(TokenId {
+                    contract: contract.to_lowercase(),
+                    id: id.into(),
+                    multi,
+                });
+            }
+            let Some(next) = page["cursor"].as_str() else {
+                ensure!(page["hasMore"] != true, "Index cursor missing");
+                break;
+            };
+            ensure!(
+                !next.is_empty() && visited.insert(next.to_owned()),
+                "Index cursor stalled"
+            );
+            cursor = next.into();
+        }
+        Ok(out.into_iter().collect())
+    }
+    fn logs(
+        &self,
+        addr: &str,
+        owner: bool,
+        multi: bool,
+        stop: &AtomicBool,
+        report: impl Fn(String),
+    ) -> Result<(Vec<TokenId>, String)> {
+        let height = self.rpc("eth_blockNumber", json!([]))?;
+        let end = u64::from_str_radix(
+            height
+                .as_str()
+                .context("No block")?
+                .trim_start_matches("0x"),
+            16,
+        )?;
+        let mut from = if owner {
+            0
+        } else {
+            let (mut a, mut b) = (0, end);
+            while a < b {
+                check(stop)?;
+                let mid = (a + b) / 2;
+                match self.rpc("eth_getCode", json!([addr, format!("0x{mid:x}")])) {
+                    Ok(v) if v == "0x" => a = mid + 1,
+                    Ok(_) => b = mid,
+                    Err(_) => {
+                        a = 0;
+                        break;
+                    }
+                }
+            }
+            a
+        };
+        // An account filter is selective even across millions of blocks. Avoid hundreds
+        // of tiny historical requests on archive nodes that support wide ranges.
+        let mut step = if owner { 5_000_000 } else { 100_000 };
+        let mut found = BTreeSet::new();
+        let topic = |sig: &str| format!("0x{}", hash(sig));
+        let to = format!("0x{:0>64}", &addr[2..]);
+        let single = topic("TransferSingle(address,address,address,uint256,uint256)");
+        let batch = topic("TransferBatch(address,address,address,uint256[],uint256[])");
+        let transfer = topic("Transfer(address,address,uint256)");
+        while from <= end {
+            check(stop)?;
+            let until = end.min(from.saturating_add(step - 1));
+            report(format!("Scanning blocks {from}–{until} of {end}"));
+            let mut retry = false;
+            for is_multi in [false, true] {
+                if !owner && multi != is_multi {
+                    continue;
+                }
+                let topics = match (is_multi, owner) {
+                    (true, true) => json!([[single, batch], null, null, to]),
+                    (true, false) => json!([[single, batch]]),
+                    (false, true) => json!([transfer, null, to]),
+                    _ => json!([transfer]),
+                };
+                let mut filter = json!({"fromBlock":format!("0x{from:x}"),"toBlock":format!("0x{until:x}"),"topics":topics});
+                if !owner {
+                    filter["address"] = addr.into()
+                }
+                let v = match self.rpc("eth_getLogs", json!([filter])) {
+                    Ok(v) => v,
+                    Err(e)
+                        if matches!(e.downcast_ref::<RpcError>(), Some(RpcError::Range))
+                            && until > from =>
+                    {
+                        step = (until - from).div_ceil(2);
+                        retry = true;
+                        break;
+                    }
+                    Err(e) => return Err(e.context("Could not read transfer history")),
+                };
+                for ev in v.as_array().context("Missing logs")? {
+                    let Some(c) = ev["address"].as_str().filter(|s| address(s)) else {
+                        continue;
+                    };
+                    let t = &ev["topics"];
+                    let mut add = |id: U256| {
+                        found.insert(TokenId {
+                            contract: c.to_lowercase(),
+                            multi: is_multi,
+                            id: id.to_string(),
+                        });
+                    };
+                    if !is_multi {
+                        if let Some(id) = t[3].as_str()
+                            && let Ok(id) = U256::from_str_radix(id.trim_start_matches("0x"), 16)
+                        {
+                            add(id)
+                        }
+                    } else if let Some(s) = ev["data"].as_str()
+                        && let Ok(data) = hex::decode(s.trim_start_matches("0x"))
+                    {
+                        if t[0] == single && data.len() == 64 {
+                            add(U256::from_big_endian(&data[..32]))
+                        } else if t[0] == batch {
+                            for id in batch_ids(&data) {
+                                add(id)
+                            }
+                        }
+                    }
+                }
+            }
+            if !retry {
+                if until == end {
+                    break;
+                }
+                from = until + 1
+            }
+        }
+        let candidates: Vec<_> = found.into_iter().collect();
+        if !owner {
+            return Ok((
+                candidates,
+                "Transfer history may omit deployment mints.".into(),
+            ));
+        }
+        let account = U256::from_str_radix(&addr[2..], 16)?;
+        let mut items = vec![];
+        let mut failed = 0;
+        let mut checked = 0;
+        for chunk in candidates.chunks(40) {
+            check(stop)?;
+            report(format!(
+                "Checking ownership · {checked} of {}",
+                candidates.len()
+            ));
+            let calls = chunk
+                .iter()
+                .map(|t| {
+                    let id = U256::from_dec_str(&t.id).expect("id from transfer log");
+                    if t.multi {
+                        (
+                            t.contract.as_str(),
+                            "balanceOf(address,uint256)",
+                            format!("{}{id:064x}", &to[2..]),
+                        )
+                    } else {
+                        (
+                            t.contract.as_str(),
+                            "ownerOf(uint256)",
+                            format!("{id:064x}"),
+                        )
+                    }
+                })
+                .collect::<Vec<_>>();
+            for (t, result) in chunk.iter().zip(self.read_many(&calls)?) {
+                checked += 1;
+                let Ok(bytes) = result else {
+                    failed += 1;
+                    continue;
+                };
+                let value = U256::from_big_endian(&bytes[..32]);
+                let owned = if t.multi {
+                    !value.is_zero()
+                } else {
+                    value == account
+                };
+                if owned {
+                    items.push(t.clone());
+                }
+            }
+        }
+        ensure!(
+            failed == 0 || failed < checked,
+            "No ownership checks succeeded. Retry the scan or check your RPC."
+        );
+        let notes = format!(
+            "{} owned · {failed} ownership checks unavailable. Some mints may lack transfer logs.",
+            items.len()
+        );
+        Ok((items, notes))
+    }
+}
+pub fn recover_metadata(node: &Node, dir: &std::path::Path, old: &Work, cid: &str) -> Result<Work> {
+    let path = old.paths.first().context("Missing IPFS path")?;
+    let token = old.token.as_ref().context("Missing token")?;
+    let bytes = node.read("cat", &[("arg", cid), ("offline", "true")], 8 << 20, 12)?;
+    let mut w = parse_metadata(token, &old.collection, path.clone(), "IPFS", bytes)?;
+    store_art(dir, &mut w);
+    Ok(w)
+}
+
+fn store_art(dir: &std::path::Path, w: &mut Work) {
+    for uri in [&mut w.image, &mut w.animation] {
+        if media::store_inline(dir, uri).is_err() {
+            uri.clear();
+        }
+    }
+}
+
+fn parse_metadata(
+    t: &TokenId,
+    collection: &str,
+    root: String,
+    location: &str,
+    bytes: Vec<u8>,
+) -> Result<Work> {
+    let mut w = if let Ok(meta) =
+        serde_json::from_slice::<Value>(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
+    {
+        work(
+            t,
+            collection,
+            (location != "Onchain").then_some(root),
+            &meta,
+        )?
+    } else {
+        // Some contracts return the artwork itself from tokenURI.
+        let kind = crate::viewer::mime("", &bytes);
+        ensure!(
+            kind.starts_with("image/") || matches!(kind, "text/html" | "video/mp4" | "video/webm"),
+            "Invalid metadata"
+        );
+        let mut w = Work::pending(t, collection);
+        w.fingerprint = hash(bytes);
+        if location == "IPFS" {
+            w.paths.push(root.clone());
+        }
+        if kind.starts_with("image/") {
+            w.image = root
+        } else {
+            w.animation = root
+        }
+        w
+    };
+    w.origin = location.into();
+    Ok(w)
+}
+
+fn decode_string(data: Vec<u8>) -> Result<String> {
+    ethabi::decode(&[ParamType::String], &data)?
+        .remove(0)
+        .into_string()
+        .context("Missing string")
+}
+fn batch_ids(data: &[u8]) -> Vec<U256> {
+    if data.len() < 96 {
+        return vec![];
+    }
+    let start = U256::from_big_endian(&data[..32]);
+    if start > U256::from(data.len() - 32) {
+        return vec![];
+    }
+    let p = start.as_usize();
+    let count = U256::from_big_endian(&data[p..p + 32]);
+    if count > U256::from((data.len() - p - 32) / 32) {
+        return vec![];
+    }
+    data[p + 32..]
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .take(count.as_usize())
+        .map(|w| U256::from_big_endian(w))
+        .collect()
+}
+fn expand(uri: &str, id: U256) -> String {
+    uri.replace("{id}", &format!("{id:064x}"))
+        .replace("%7Bid%7D", &format!("{id:064x}"))
+}
+fn work(t: &TokenId, collection: &str, root: Option<String>, meta: &Value) -> Result<Work> {
+    let id = U256::from_dec_str(&t.id).map_err(|_| anyhow!("Bad token ID"))?;
+    let fingerprint = hash(serde_json::to_vec(&(&root, meta))?);
+    let mut paths: Vec<String> = root
+        .iter()
+        .filter(|s| !media::external(s))
+        .cloned()
+        .collect();
+    let asset = |s: &str| {
+        if crate::viewer::svg(s.as_bytes()) {
+            return Some(format!(
+                "data:image/svg+xml;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(s)
+            ));
+        }
+        media::resolve(&expand(s, id), root.as_deref())
+    };
+    let mut seen: HashSet<_> = paths.iter().cloned().collect();
+    let mut pending = vec![meta];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Array(a) => pending.extend(a),
+            Value::Object(o) => pending.extend(o.values()),
+            Value::String(s) => {
+                if let Some(v) = kubo::path(&expand(s, id))
+                    && seen.insert(v.clone())
+                {
+                    paths.push(v)
+                }
+            }
+            _ => {}
+        }
+    }
+    let field = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|k| meta[k].as_str().and_then(asset))
+            .unwrap_or_default()
+    };
+    let image = field(&["image", "image_data", "image_url", "thumbnail_url"]);
+    let animation = field(&["animation_url", "animation", "video", "model"]);
+    for media in [&image, &animation] {
+        if media::location(media) == "IPFS" && seen.insert(media.clone()) {
+            paths.push(media.clone())
+        }
+    }
+    // A standalone HTML entrypoint or glTF document can depend on sibling files.
+    if media::location(&animation) == "IPFS"
+        && let Some((dir, name)) = animation.rsplit_once('/')
+        && matches!(name.rsplit('.').next(), Some("html" | "htm" | "gltf"))
+        && seen.insert(dir.into())
+    {
+        paths.push(dir.to_owned())
+    }
+    let title = meta["name"]
+        .as_str()
+        .filter(|n| !n.trim().is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("{collection} #{}", t.id));
+    let msg = format!(
+        "{collection} {title} {} {}",
+        meta["description"].as_str().unwrap_or(""),
+        meta["external_url"].as_str().unwrap_or("")
+    )
+    .to_lowercase();
+    let spam = if [
+        "claim",
+        "voucher",
+        "airdrop",
+        "reward",
+        "redeem",
+        "free mint",
+    ]
+    .iter()
+    .any(|k| msg.contains(k))
+        && (msg.contains("http")
+            || msg.contains(".com")
+            || msg.contains(".xyz")
+            || msg.contains("visit "))
+    {
+        "Promotional link"
+    } else {
+        ""
+    };
+    Ok(Work {
+        title,
+        collection: collection.into(),
+        token: Some(t.clone()),
+        paths,
+        image,
+        animation,
+        spam: spam.into(),
+        origin: String::new(),
+        issue: String::new(),
+        fingerprint,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    const ROOT: &str = "QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn";
+    const CONTRACT: &str = "0x036721e5a769cc48b3189efbb9cce4471e8a48b1";
+
+    #[test]
+    fn archived_metadata_keeps_related_assets() {
+        let t = TokenId {
+            contract: CONTRACT.into(),
+            id: "1".into(),
+            multi: true,
+        };
+        let m = json!({"name":"Room","image":"./cover.png","animation_url":format!("ipfs://{ROOT}/show/index.html"),"properties":{"files":[{"uri":format!("ipfs://{ROOT}/{{id}}.glb")},format!("ipfs://{ROOT}/show/index.html")]}});
+        let a = work(&t, "Rooms", Some(format!("{ROOT}/1.json")), &m).unwrap();
+        assert_eq!(a.image, format!("{ROOT}/cover.png"));
+        assert!(a.paths.contains(&format!("{ROOT}/{:064x}.glb", 1)));
+        assert!(a.paths.contains(&format!("{ROOT}/show")));
+        assert_eq!(a.paths.len(), 5);
+        assert!(a.spam.is_empty());
+        let mut next = m.clone();
+        next["name"] = "Claim a voucher".into();
+        next["external_url"] = "https://example.com".into();
+        let b = work(&t, "Rooms", Some(format!("{ROOT}/1.json")), &next).unwrap();
+        assert!(!b.spam.is_empty());
+        assert_eq!(a.key(), b.key());
+        assert_ne!(a.fingerprint, b.fingerprint);
+        assert_eq!(
+            t.url(),
+            format!("https://evm.now/address/{CONTRACT}/read#uri:1")
+        );
+        assert_eq!(
+            TokenId { multi: false, ..t }.url(),
+            format!("https://evm.now/address/{CONTRACT}/read#tokenURI:1")
+        );
+    }
+
+    fn mock_rpc(handler: impl Fn(Value) -> Value + Send + 'static) -> Chain {
+        mock_http(move |req| (200, json!({"id":1,"jsonrpc":"2.0","result":handler(req)})))
+    }
+
+    fn mock_http(mut handler: impl FnMut(Value) -> (u16, Value) + Send + 'static) -> Chain {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                let Ok(mut socket) = socket else { break };
+                let mut reader = BufReader::new(&socket);
+                let mut len = 0;
+                for line in reader.by_ref().lines() {
+                    let line = line.unwrap();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap()
+                    }
+                }
+                let mut buf = vec![0; len];
+                reader.read_exact(&mut buf).unwrap();
+                let (status, result) = handler(serde_json::from_slice(&buf).unwrap());
+                let body = result.to_string();
+                write!(socket,"HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap()
+            }
+        });
+        let mut c = Chain::new(format!("http://{addr}"), String::new());
+        c.use_index = false;
+        c
+    }
+
+    #[test]
+    fn accounts_include_only_current_balances_and_deduplicate_editions() {
+        let account = "0x000000000000000000000000000000000000000a";
+        let chain = mock_rpc(|req| match req["method"].as_str().unwrap() {
+            "eth_blockNumber" => json!("0x9"),
+            "eth_getLogs" => {
+                let topics = &req["params"][0]["topics"];
+                if topics[0].is_string() {
+                    json!([{"address":CONTRACT,"topics":[topics[0],null,topics[2],"0x2"]},
+                            {"address":CONTRACT,"topics":[topics[0],null,topics[2],"0x8"]}])
+                } else {
+                    let ids = ethabi::Token::Array(vec![
+                        ethabi::Token::Uint(6.into()),
+                        ethabi::Token::Uint(7.into()),
+                    ]);
+                    let data = hex::encode(ethabi::encode(&[ids.clone(), ids]));
+                    json!([{"address":CONTRACT,"topics":[topics[0][1]],"data":format!("0x{data}")},
+                            {"address":CONTRACT,"topics":[topics[0][0]],"data":format!("0x{:064x}{:064x}",7,12)}])
+                }
+            }
+            "eth_call" => {
+                let data = req["params"][0]["data"].as_str().unwrap();
+                if data.starts_with("0x82ad56cb") {
+                    return json!("0x"); // Exercise direct-call fallback.
+                }
+                let balance = if data.starts_with("0x6352211e") {
+                    if data.ends_with('2') { 10 } else { 11 }
+                } else {
+                    assert!(data.starts_with("0x00fdd58e"));
+                    if data.ends_with('7') { 12 } else { 0 }
+                };
+                json!(format!("0x{balance:064x}"))
+            }
+            _ => unreachable!(),
+        });
+        let (tokens, _) = chain.discover(account, true, false, |_| {}).unwrap();
+        assert_eq!(
+            tokens
+                .iter()
+                .map(|t| (t.id.as_str(), t.multi))
+                .collect::<Vec<_>>(),
+            [("2", false), ("7", true)]
+        );
+    }
+
+    #[test]
+    fn throttled_log_query_retries_the_same_range() {
+        let mut requests = Vec::new();
+        let chain = mock_http(move |req| {
+            if req["method"] == "eth_blockNumber" {
+                return (200, json!({"result":"0x1ffff"}));
+            }
+            assert_eq!(req["method"], "eth_getLogs");
+            requests.push(req);
+            match requests.len() {
+                1 => (429, json!({"error":"slow down"})),
+                2 => {
+                    assert_eq!(requests[0], requests[1]);
+                    (200, json!({"result":[]}))
+                }
+                3 => {
+                    assert!(requests[2]["params"][0]["topics"][0].is_array());
+                    (200, json!({"result":[]}))
+                }
+                _ => panic!("unexpected extra requests"),
+            }
+        });
+        let result = chain.discover(CONTRACT, true, false, |_| {}).unwrap();
+        assert!(result.0.is_empty());
+    }
+
+    #[test]
+    fn range_errors_split_logs_but_access_errors_stop_immediately() {
+        let chain = mock_http(|req| {
+            if req["method"] == "eth_blockNumber" {
+                return (200, json!({"result":"0xff"}));
+            }
+            let filter = &req["params"][0];
+            if filter["fromBlock"] == "0x0" && filter["toBlock"] == "0xff" {
+                return (
+                    200,
+                    json!({"error":{"code":-32602,"message":"narrow your filter"}}),
+                );
+            }
+            (200, json!({"result":[]}))
+        });
+        let ranges = std::cell::RefCell::new(Vec::new());
+        chain
+            .discover(CONTRACT, true, false, |s| ranges.borrow_mut().push(s))
+            .unwrap();
+        assert_eq!(
+            ranges.into_inner(),
+            [
+                "Scanning blocks 0–255 of 255",
+                "Scanning blocks 0–127 of 255",
+                "Scanning blocks 128–255 of 255"
+            ]
+        );
+        let denied = mock_http(|_| (403, json!({"error":{"message":"secret"}})));
+        let reason = denied.mainnet().unwrap_err().to_string();
+        assert!(reason.contains("403") && !reason.contains("secret"));
+    }
+
+    #[test]
+    fn grouped_token_reads_preserve_order_and_individual_failures() {
+        use ethabi::Token;
+        let chain = mock_rpc(|req| {
+            let tx = &req["params"][0];
+            assert_eq!(req["method"], "eth_call");
+            assert_eq!(tx["to"], "0xca11bde05977b3631167028862be2a173976ca11");
+            let data = tx["data"].as_str().unwrap();
+            assert!(data.starts_with("0x82ad56cb"));
+            assert!(data.contains("c87b56dd") && data.contains("0e89341c"));
+            let outputs = (0..4)
+                .map(|i| {
+                    Token::Tuple(vec![
+                        Token::Bool(i != 2),
+                        Token::Bytes(ethabi::encode(&[Token::String(format!("uri-{i}"))])),
+                    ])
+                })
+                .collect();
+            json!(format!(
+                "0x{}",
+                hex::encode(ethabi::encode(&[Token::Array(outputs)]))
+            ))
+        });
+        let tokens = (0..4)
+            .map(|i| TokenId {
+                contract: CONTRACT.into(),
+                id: i.to_string(),
+                multi: i % 2 == 0,
+            })
+            .collect::<Vec<_>>();
+        let results = chain.token_uris(&tokens).unwrap();
+        assert_eq!(results[0].as_deref().unwrap(), "uri-0");
+        assert!(results[2].is_err());
+        assert_eq!(results[3].as_deref().unwrap(), "uri-3");
+    }
+
+    #[test]
+    fn collection_enumeration_is_not_assumed_sequential() {
+        let c = mock_rpc(|req| {
+            let data = req["params"][0]["data"].as_str().unwrap();
+            let id = if data == "0x18160ddd" {
+                2
+            } else if data.ends_with('0') {
+                42
+            } else {
+                917
+            };
+            json!(format!("0x{id:064x}"))
+        });
+        let (items, _) = c.discover(CONTRACT, false, false, |_| {}).unwrap();
+        assert_eq!([&items[0].id, &items[1].id], ["42", "917"]);
+        c.stop.store(true, Ordering::Release);
+        assert!(c.discover(CONTRACT, false, false, |_| {}).is_err());
+    }
+
+    #[test]
+    fn embedded_web_and_arweave_art_never_become_kubo_arguments() {
+        let t = TokenId {
+            contract: CONTRACT.into(),
+            id: "7".into(),
+            multi: true,
+        };
+        let tx = "HNrSPoJLkzNDXSWwREhYbI6jy-wvCsv2TPT1TrQfhXo";
+        let w = work(
+            &t,
+            "Demo",
+            Some(format!("https://arweave.net/{tx}/meta/7.json")),
+            &json!({"image":"../image.png","animation_url":format!("ar://{tx}/movie.mp4"),
+                    "properties":{"files":[{"uri":format!("ipfs://{ROOT}/{{id}}.png")}]}}),
+        )
+        .unwrap();
+        assert_eq!(w.image, format!("https://arweave.net/{tx}/image.png"));
+        assert_eq!(w.location(), "Arweave");
+        assert_eq!(w.paths, [format!("{ROOT}/{:064x}.png", 7)]);
+        let w = work(
+            &t,
+            "Web",
+            Some("https://example.org/metadata/7".into()),
+            &json!({"image":"../image.jpg"}),
+        )
+        .unwrap();
+        assert!(w.paths.is_empty());
+        assert_eq!(w.location(), "Web");
+        let w = work(
+            &t,
+            "Onchain",
+            None,
+            &json!({"image_data":"<svg/>","animation_url":"data:text/html,%3Ccanvas%3E"}),
+        )
+        .unwrap();
+        assert!(w.paths.is_empty());
+        assert_eq!(w.location(), "Onchain");
+        assert_eq!(media::inline(&w.image, 1024).unwrap(), b"<svg/>");
+        assert_eq!(media::inline(w.media(), 1024).unwrap(), b"<canvas>");
+    }
+
+    #[test]
+    #[ignore = "uses the bundled offline Kubo"]
+    fn account_import_pins_only_ipfs_and_reopens_inline_art() {
+        use crate::library::{Engine as Worker, Snapshot, Store};
+        let home = tempfile::tempdir().unwrap();
+        let daemon = kubo::Daemon::start(home.path(), true).unwrap();
+        let add = |name: &str, data: &[u8]| crate::tests::local_add(home.path(), name, data);
+        let cover = add("cover", b"<svg xmlns='http://www.w3.org/2000/svg'/>");
+        let extra = add("extra", b"bonus file");
+        let independent = add("independent", b"other");
+        daemon.node.pin(&independent, "keep").unwrap();
+        let metadata=add("metadata",&serde_json::to_vec(&json!({
+            "name":"Mixed","image":format!("ipfs://{cover}"),"properties":{"files":[format!("ipfs://{extra}")]},
+            "animation_url":"https://example.com/film.mp4"
+        })).unwrap());
+        let meta_uri = format!("ipfs://{metadata}");
+        let mut c = mock_rpc(move |req| {
+            let data = req["params"][0]["data"].as_str().unwrap();
+            let text=match data.as_bytes().last() {
+                Some(b'1')=>meta_uri.clone(),
+                Some(b'2')=>format!("data:application/json;base64,{}",base64::engine::general_purpose::STANDARD.encode(
+                    json!({"name":"Embedded","image_data":"<svg><circle r='6'/></svg>"}).to_string())),
+                _=>"data:application/json,%7B%22image%22%3A%22ar%3A%2F%2FHNrSPoJLkzNDXSWwREhYbI6jy-wvCsv2TPT1TrQfhXo%22%7D".into()
+            };
+            json!(format!(
+                "0x{}",
+                hex::encode(ethabi::encode(&[ethabi::Token::String(text)]))
+            ))
+        });
+        c.archive = Some(home.path().to_owned());
+        let tokens: Vec<_> = (1..=3)
+            .map(|id| TokenId {
+                contract: CONTRACT.into(),
+                id: id.to_string(),
+                multi: id == 3,
+            })
+            .collect();
+        let path = home.path().join("db");
+        let db = Store::open(&path).unwrap();
+        let mut lib = db.load().unwrap();
+        lib.add(
+            tokens.iter().map(|t| Work::pending(t, "Test")).collect(),
+            None,
+            Default::default(),
+        );
+        let missing = c
+            .portfolio(
+                &daemon.node,
+                &tokens,
+                &HashMap::from([(CONTRACT.into(), "Test".into())]),
+                |batch, _| {
+                    lib.add(batch, None, Default::default());
+                },
+            )
+            .unwrap();
+        assert_eq!(missing, 0);
+        assert_eq!(lib.items.len(), 3);
+        assert_eq!(lib.items[0].work.location(), "Web");
+        assert_eq!(lib.items[1].work.location(), "Onchain");
+        assert_eq!(lib.items[2].work.location(), "Arweave");
+        assert_eq!(lib.items[0].work.paths.len(), 3);
+        db.save(&lib).unwrap();
+        let mut lib = db.load().unwrap();
+        let mut worker = Worker {
+            local: daemon.node.clone(),
+            db,
+            snap: Snapshot::default(),
+            revision: Default::default(),
+        };
+        worker.reconcile(&lib, 0, |_| {}).unwrap();
+        let pins = daemon.node.pins().unwrap();
+        for path in [&cover, &extra, &metadata] {
+            assert_eq!(pins[path], lib.tag);
+        }
+        assert_eq!(pins.values().filter(|v| *v == &lib.tag).count(), 3);
+        let uri = lib.items[1].work.media();
+        assert!(uri.starts_with("inline:"));
+        assert!(crate::viewer::artwork(&daemon.node, home.path(), uri, uri, false).is_ok());
+        lib.hidden.insert(CONTRACT.into(), "Test".into());
+        worker.reconcile(&lib, 0, |_| {}).unwrap();
+        assert_eq!(daemon.node.pins().unwrap(), pins);
+        lib.remove_collection(CONTRACT);
+        worker.reconcile(&lib, 0, |_| {}).unwrap();
+        let pins = daemon.node.pins().unwrap();
+        assert_eq!(pins[&independent], "keep");
+        assert!(!pins.contains_key(&cover));
+    }
+}

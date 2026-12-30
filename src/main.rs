@@ -1,0 +1,231 @@
+mod app;
+mod chain;
+mod kubo;
+mod library;
+mod media;
+mod preview;
+#[cfg(feature = "smoke")]
+mod smoke;
+#[cfg(test)]
+mod tests;
+mod ui;
+mod viewer;
+use app::{Panel, State, Tab};
+use rune::{
+    App, AppSpec, ColorScheme, Key, KeyEvent, Titlebar, Tray, TrayEvent, TrayIcon, TrayItem,
+    TraySpec, Tx,
+};
+use std::path::PathBuf;
+fn key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    match e.key {
+        Key::Command('q') => tx.quit(),
+        Key::Command('w') => tx.close_window(),
+        Key::Command('k' | 'f') => s.show(Panel::Search, tx),
+        Key::Command('n') => s.show(Panel::Account, tx),
+        Key::Left | Key::Right if s.panel == Panel::None && s.view_idx.is_some() => {
+            s.step(e.key == Key::Right)
+        }
+        Key::Command(',') => s.show(Panel::Settings, tx),
+        Key::Escape => s.back(),
+        _ => return false,
+    }
+    true
+}
+fn tray(h: rune::AppHandle<State>) -> Option<Tray> {
+    let mut pixels = vec![];
+    for y in -22i32..22 {
+        for x in -22i32..22 {
+            let r = x * x + y * y;
+            pixels.extend([
+                125,
+                175,
+                155,
+                if r < 40 || (200..330).contains(&r) {
+                    255
+                } else {
+                    0
+                },
+            ]);
+        }
+    }
+    let spec = TraySpec::new(
+        "art.1001.archivist",
+        "Archivist",
+        TrayIcon::rgba(44, 44, pixels).template(true),
+    )
+    .tooltip("Archivist")
+    .menu(vec![
+        TrayItem::action("open", "Open Archivist"),
+        TrayItem::action("jobs", "Activity"),
+        TrayItem::Separator,
+        TrayItem::action("quit", "Quit Archivist"),
+    ]);
+    Tray::new(spec, move |e| match e {
+        TrayEvent::Activate { token: Some(t) } => h.activate(t),
+        TrayEvent::Activate { token: None } => h.open(),
+        TrayEvent::Menu(k) if k == "quit" => h.quit(),
+        TrayEvent::Menu(k) => {
+            if k == "jobs" {
+                h.update(|s, _| s.goto(Tab::Activity))
+            }
+            h.open()
+        }
+        _ => {}
+    })
+    .map_err(|e| eprintln!("Tray: {e:?}"))
+    .ok()
+}
+fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        if viewer::helper() {
+            return Ok(());
+        }
+        // WebKitGTK can embed a foreign GTK window via XEmbed. Prefer that
+        // backend when XWayland is available, without changing the user session.
+        if std::env::var_os("DISPLAY").is_some()
+            && std::env::var_os("WAYLAND_DISPLAY").is_some()
+            && std::env::var_os("ARCHIVIST_WAYLAND").is_none()
+        {
+            use std::os::unix::process::CommandExt;
+            return Err(std::process::Command::new(std::env::current_exe()?)
+                .args(std::env::args_os().skip(1))
+                .env_remove("WAYLAND_DISPLAY")
+                .exec()
+                .into());
+        }
+    }
+    let headless = cfg!(feature = "snapshots")
+        && std::env::args().any(|a| {
+            matches!(
+                a.as_str(),
+                "--tree"
+                    | "--snap"
+                    | "--script"
+                    | "--list-scenes"
+                    | "--list-windows"
+                    | "--strip"
+                    | "--trace"
+            )
+        });
+    let root = std::env::var_os("ARCHIVIST_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            directories::ProjectDirs::from("art", "1001", "Archivist")
+                .unwrap()
+                .data_local_dir()
+                .to_owned()
+        });
+    let new_dir = !root.exists();
+    std::fs::create_dir_all(&root)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if new_dir {
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    let lock = std::fs::File::create(root.join("instance.lock"))?;
+    if !headless {
+        lock.try_lock()
+            .map_err(|_| anyhow::anyhow!("Archivist is already running"))?;
+    }
+    let db = if headless {
+        library::Store::open(std::path::Path::new(":memory:"))?
+    } else {
+        library::Store::open(&root.join("library.sqlite"))?
+    };
+    let lib = db.load()?;
+    let appearance = [ColorScheme::System, ColorScheme::Light, ColorScheme::Dark]
+        [lib.settings.theme.min(2) as usize];
+    let spec = AppSpec {
+        min_size: Some((720., 580.)),
+        setup: Some(State::setup),
+        on_key: Some(key),
+        #[cfg(target_os = "linux")]
+        poll: Some(|s: &mut State, _, _| {
+            let mut pending = false;
+            for player in std::iter::once(&mut s.player).chain(s.file_player.iter_mut()) {
+                if let Some(v) = player.viewer.as_mut() {
+                    match v.mount() {
+                        Ok(mounted) => pending |= !mounted,
+                        Err(e) => {
+                            player.error = e.to_string();
+                            player.viewer = None;
+                        }
+                    }
+                }
+            }
+            pending
+        }),
+        scenes: if !headless {
+            &[]
+        } else {
+            &[
+                ("gallery", |s: &mut State| s.tab = Tab::Gallery),
+                ("activity", |s| s.tab = Tab::Activity),
+                ("files", |s| {
+                    s.sample();
+                    s.tab = Tab::Files
+                }),
+                ("pin", |s| s.panel = Panel::Pin),
+                ("dark", |s| s.lib.settings.theme = 2),
+                ("settings", |s| s.panel = Panel::Settings),
+                ("sample", |s| s.sample()),
+                ("collections", |s| {
+                    s.sample();
+                    s.tab = Tab::Collections
+                }),
+                ("collection", |s| {
+                    s.sample();
+                    s.tab = Tab::Collections;
+                    s.action_contract = s.lib.items[0].work.contract().into();
+                    s.panel = Panel::Collection
+                }),
+                ("viewer", |s| {
+                    s.sample();
+                    s.view_idx = Some(0)
+                }),
+                ("review", |s| {
+                    s.sample();
+                    s.panel = Panel::Review;
+                    s.review.rows = s.lib.items.drain(..).map(|e| e.work).collect();
+                    s.review.rows[1].spam = "Promotional link".into();
+                    s.review.source = Some(library::Source {
+                        title: "studio.eth".into(),
+                        address: "0x000000000000000000000000000000000000000a".into(),
+                        account: true,
+                        multi: false,
+                    });
+                    s.review.selected.extend([0, 2, 3, 4, 5]);
+                }),
+            ]
+        },
+        ..AppSpec::new("Archivist", (1120., 820.), || unreachable!(), ui::view)
+    };
+    let app = App::new(spec)
+        .titlebar(Titlebar::new(ui::TITLEBAR_HEIGHT))
+        .color_scheme(appearance)
+        .on_quit(|s: &mut State, _| s.stop());
+    let h = app.handle();
+    #[cfg(feature = "smoke")]
+    if !headless && std::env::args().any(|a| a == "--smoke") {
+        anyhow::ensure!(
+            std::env::var_os("ARCHIVIST_HOME").is_some()
+                && std::env::var_os("ARCHIVIST_OFFLINE").is_some()
+                && !root.join("kubo").exists()
+                && lib.items.is_empty(),
+            "Use an empty offline test profile"
+        );
+        smoke::exercise(h.clone());
+    }
+    let _tray = if headless { None } else { tray(h.clone()) };
+    let app = if _tray.is_some() {
+        app.keep_running().windowless_at_login()
+    } else {
+        app
+    };
+    app.init(move || State::new(db, lib, root, h, headless))
+        .run();
+    Ok(())
+}

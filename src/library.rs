@@ -1,0 +1,456 @@
+use crate::{
+    chain::Work,
+    kubo::{File, Node},
+};
+use anyhow::{Context, Result};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Source {
+    pub address: String,
+    pub title: String,
+    pub account: bool,
+    pub multi: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Entry {
+    pub work: Work,
+    pub when: i64,
+    pub paused: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Settings {
+    pub theme: u8,
+    pub rpc: String,
+    pub external: String,
+    pub login: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: 0,
+            rpc: std::env::var("ETH_RPC_URL")
+                .unwrap_or_else(|_| "https://ethereum-rpc.publicnode.com".into()),
+            external: String::new(),
+            login: false,
+        }
+    }
+}
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+pub struct Library {
+    pub tag: String,
+    pub items: Vec<Entry>,
+    pub sources: Vec<Source>,
+    pub settings: Settings,
+    pub accounts: HashMap<String, BTreeSet<String>>,
+    pub active_account: String,
+    pub hidden: BTreeMap<String, String>,
+    pub removed: BTreeMap<String, String>,
+}
+impl Library {
+    pub fn name(&self, contract: &str) -> String {
+        self.items
+            .iter()
+            .rev()
+            .find(|e| e.work.contract() == contract)
+            .map_or_else(|| contract.to_owned(), |e| e.work.collection.clone())
+    }
+    pub fn remove_collection(&mut self, contract: &str) {
+        if contract.is_empty() {
+            return;
+        }
+        self.hidden.remove(contract);
+        self.removed
+            .insert(contract.to_owned(), self.name(contract));
+        self.items.retain(|e| e.work.contract() != contract);
+        self.sources.retain(|s| s.account || s.address != contract);
+    }
+    pub fn add(&mut self, works: Vec<Work>, source: Option<Source>, owned: BTreeSet<String>) {
+        let mut keys: HashSet<_> = self
+            .items
+            .iter()
+            .map(|e| (e.work.key(), e.work.fingerprint.clone()))
+            .collect();
+        let mut latest: HashMap<String, usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.work.key(), i))
+            .collect();
+        if let Some(s) = source {
+            if s.account {
+                self.accounts.insert(s.address.clone(), owned);
+            }
+            if let Some(existing) = self
+                .sources
+                .iter_mut()
+                .find(|e| e.account == s.account && e.address == s.address)
+            {
+                *existing = s
+            } else {
+                self.sources.push(s)
+            }
+        }
+        let when = chrono::Utc::now().timestamp();
+        for work in works {
+            if self.removed.contains_key(work.contract()) {
+                continue;
+            }
+            let key = work.key();
+            if let Some(i) = latest.get(&key).copied() {
+                let previous = &mut self.items[i].work;
+                // Discovery creates one card per token before fetching any artwork.
+                // Fill those cards in place. A failed refresh never covers a good version.
+                if previous.fingerprint.is_empty() {
+                    if !work.fingerprint.is_empty()
+                        || !work.paths.is_empty()
+                        || !work.issue.is_empty() && previous.paths.is_empty()
+                    {
+                        keys.insert((key, work.fingerprint.clone()));
+                        *previous = work;
+                    }
+                    continue;
+                }
+                if work.fingerprint.is_empty() {
+                    continue;
+                }
+            }
+            if keys.insert((key.clone(), work.fingerprint.clone())) {
+                latest.insert(key, self.items.len());
+                self.items.push(Entry {
+                    work,
+                    when,
+                    paused: false,
+                })
+            }
+        }
+    }
+}
+pub struct Store(pub Connection);
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        let db = Connection::open(path)?;
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+        CREATE TABLE IF NOT EXISTS catalog (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS resolved (path TEXT PRIMARY KEY,body TEXT NOT NULL);",
+        )?;
+        Ok(Self(db))
+    }
+    pub fn load(&self) -> Result<Library> {
+        let tag = self.0.query_row(
+            "SELECT 'Archivist/' || lower(hex(randomblob(16)))",
+            [],
+            |r| r.get(0),
+        )?;
+        let initial = Library {
+            tag,
+            ..Default::default()
+        };
+        self.0.execute(
+            "INSERT OR IGNORE INTO catalog VALUES(1,?1)",
+            [serde_json::to_string(&initial)?],
+        )?;
+        let raw: String = self
+            .0
+            .query_row("SELECT body FROM catalog WHERE id=1", [], |r| r.get(0))?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+    pub fn save(&self, s: &Library) -> Result<()> {
+        self.0.execute(
+            "UPDATE catalog SET body=?1 WHERE id=1",
+            [serde_json::to_string(s)?],
+        )?;
+        Ok(())
+    }
+    pub fn cache(&self, path: &str, f: &File) -> Result<()> {
+        self.0.execute(
+            "INSERT OR REPLACE INTO resolved VALUES(?1,?2)",
+            params![path, serde_json::to_string(f)?],
+        )?;
+        Ok(())
+    }
+    pub fn files(&self) -> Result<HashMap<String, File>> {
+        let mut s = self.0.prepare("SELECT path,body FROM resolved")?;
+        let mut files = HashMap::new();
+        for pair in s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (k, v) = pair?;
+            files.insert(k, serde_json::from_str(&v)?);
+        }
+        Ok(files)
+    }
+}
+#[derive(Default, Clone)]
+pub struct Snapshot {
+    pub files: HashMap<String, File>,
+    pub pins: Vec<BTreeMap<String, String>>,
+    pub peers: usize,
+    pub bytes: u64,
+    pub errors: HashMap<String, String>,
+    pub nodes: Vec<String>,
+    pub pending: String,
+}
+impl Snapshot {
+    pub fn is_art(&self, work: &Work) -> bool {
+        work.token.is_some()
+            || self
+                .files
+                .get(&work.image)
+                .is_some_and(|f| f.html() || (!f.dir && f.image_type().is_some()))
+    }
+    // A pin on a subdirectory survives garbage collection of its ancestors.
+    // Serve sibling resources from that pinned directory's own CID.
+    pub fn playback_path(&self, path: &str) -> String {
+        if let Some((parent, name)) = path.rsplit_once('/')
+            && let Some(folder) = self.files.get(parent).filter(|f| f.dir)
+        {
+            return format!("{}/{name}", folder.cid);
+        }
+        path.to_owned()
+    }
+    pub fn ready(&self, w: &Work) -> bool {
+        !w.paths.is_empty()
+            && !self.pins.is_empty()
+            && w.paths.iter().all(|p| {
+                self.files
+                    .get(p)
+                    .is_some_and(|f| self.pins.iter().all(|m| m.contains_key(&f.cid)))
+            })
+    }
+    pub fn status(&self, e: &Entry) -> String {
+        if e.work.paths.is_empty() {
+            return e.work.location().to_owned();
+        }
+        if e.paused {
+            return "Paused".into();
+        }
+        if self.ready(&e.work) {
+            return "Pinned".into();
+        }
+        if let Some(error) = e.work.paths.iter().find_map(|p| self.errors.get(p)) {
+            return error.clone();
+        }
+        if e.work.paths.contains(&self.pending) {
+            "Pinning".into()
+        } else {
+            "Queued".into()
+        }
+    }
+    pub fn visible(&self, lib: &Library) -> Vec<(File, bool)> {
+        let mut known = HashSet::new();
+        let mut result = Vec::new();
+        for entry in lib.items.iter().rev() {
+            for p in &entry.work.paths {
+                if let Some(f) = self.files.get(p)
+                    && known.insert(f.cid.clone())
+                {
+                    let mut f = f.clone();
+                    if entry.work.token.is_none() {
+                        f.name = entry.work.title.clone()
+                    } else if f.json() {
+                        f.name = format!("{} · metadata", entry.work.title)
+                    } else if f.html() && !f.dir {
+                        f.name = format!("{} · interactive HTML", entry.work.title)
+                    } else if p == entry.work.media() || p == &entry.work.image {
+                        f.name = entry.work.title.clone()
+                    } else if f.name == f.cid {
+                        f.name = format!("{} · asset", entry.work.title)
+                    }
+                    result.push((f, true))
+                }
+            }
+        }
+        for (i, pins) in self.pins.iter().enumerate() {
+            for (cid, label) in pins {
+                if i == 0
+                    && label.is_empty()
+                    && cid == "QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn"
+                {
+                    continue;
+                }
+                if known.insert(cid.clone()) {
+                    let mut f = self.files.get(cid).cloned().unwrap_or_else(|| File {
+                        cid: cid.clone(),
+                        name: cid.clone(),
+                        dir: false,
+                        size: 0,
+                        mime: None,
+                    });
+                    if !label.is_empty() && label != &lib.tag {
+                        f.name = label.clone()
+                    }
+                    result.push((f, false))
+                }
+            }
+        }
+        result
+    }
+}
+pub struct Engine {
+    pub db: Store,
+    pub local: Node,
+    pub snap: Snapshot,
+    pub revision: Arc<AtomicU64>,
+}
+impl Engine {
+    pub fn reconcile(
+        &mut self,
+        lib: &Library,
+        generation: u64,
+        mut publish: impl FnMut(&Snapshot),
+    ) -> Result<()> {
+        let current = || self.revision.load(Ordering::Acquire) == generation;
+        let s = &mut self.snap;
+        s.errors.clear();
+        s.pending.clear();
+        s.nodes.clear();
+        s.pins.clear();
+        let mut nodes = vec![self.local.clone()];
+        if !lib.settings.external.is_empty() {
+            nodes.push(Node(crate::kubo::local_url(&lib.settings.external)?))
+        }
+        let mut online = vec![];
+        for (i, n) in nodes.iter().enumerate() {
+            let name = if i == 0 {
+                "Bundled node"
+            } else {
+                "External node"
+            };
+            match n.pins() {
+                Ok(map) => {
+                    s.nodes.push(format!("{name} · {} pins", map.len()));
+                    online.push(i);
+                    s.pins.push(map)
+                }
+                Err(e) => {
+                    s.nodes.push(format!("{name} offline · {e}"));
+                    s.pins.push(BTreeMap::new())
+                }
+            }
+        }
+        s.bytes = self
+            .local
+            .rpc("repo/stat", &[("size-only", "true")], 4)
+            .ok()
+            .and_then(|v| v["RepoSize"].as_u64())
+            .unwrap_or_default();
+        s.peers = self
+            .local
+            .rpc("swarm/peers", &[], 4)
+            .ok()
+            .and_then(|v| v["Peers"].as_array().map(Vec::len))
+            .unwrap_or_default();
+        publish(s);
+        let mut wanted = HashSet::new();
+        let mut seen = HashSet::new();
+        let mut last = None::<std::time::Instant>;
+        for e in lib
+            .items
+            .iter()
+            .filter(|e| !e.paused)
+            .chain(lib.items.iter().filter(|e| e.paused))
+        {
+            for path in &e.work.paths {
+                if !current() {
+                    return Ok(());
+                }
+                if !seen.insert(path) {
+                    continue;
+                }
+                if !e.paused {
+                    s.pending = path.clone();
+                    if last.is_none_or(|t| t.elapsed().as_millis() > 500) {
+                        publish(s);
+                        last = Some(std::time::Instant::now());
+                    }
+                    if !s.files.contains_key(path) {
+                        let source = online
+                            .iter()
+                            .copied()
+                            .find(|&j| s.pins[j].contains_key(path.split('/').next().unwrap()))
+                            .unwrap_or(0);
+                        match nodes[source].stat(path) {
+                            Ok(f) => {
+                                self.db.cache(path, &f)?;
+                                s.files.insert(path.clone(), f);
+                            }
+                            Err(err) => {
+                                s.errors.insert(path.clone(), err.to_string());
+                                continue;
+                            }
+                        }
+                    }
+                }
+                let Some(f) = s.files.get_mut(path) else {
+                    continue;
+                };
+                wanted.insert(f.cid.clone());
+                for &i in &online {
+                    if !current() {
+                        return Ok(());
+                    }
+                    if e.paused || s.pins[i].contains_key(&f.cid) {
+                        continue;
+                    }
+                    if let Some(&j) = online.iter().find(|&&j| s.pins[j].contains_key(&f.cid))
+                        && let Err(err) = nodes[i].copy_from(&nodes[j], &f.cid)
+                    {
+                        s.errors.insert(path.clone(), format!("Copy failed: {err}"));
+                        continue;
+                    }
+                    if !current() {
+                        return Ok(());
+                    }
+                    match nodes[i].pin(&f.cid, &lib.tag) {
+                        Ok(()) => {
+                            s.pins[i].insert(f.cid.clone(), lib.tag.clone());
+                        }
+                        Err(err) => {
+                            s.errors.insert(path.clone(), err.to_string());
+                        }
+                    }
+                }
+                // Bare CIDs and numeric token IDs lack extensions. Read only pinned data,
+                // as it arrives, so a slow download cannot hold up earlier previews.
+                if f.mime.is_none()
+                    && let Some(&i) = online.iter().find(|&&i| s.pins[i].contains_key(&f.cid))
+                    && let Ok(kind) = nodes[i].file_type(f)
+                {
+                    f.mime = Some(kind.to_owned());
+                    self.db.cache(path, f)?;
+                }
+            }
+        }
+        s.pending.clear();
+        publish(s);
+        for &i in &online {
+            for (cid, label) in s.pins[i].clone() {
+                if !current() {
+                    return Ok(());
+                }
+                // Remove only pins with this installation's random ownership tag.
+                if label == lib.tag && !wanted.contains(&cid) {
+                    nodes[i].unpin(&cid).context("Could not release app pin")?;
+                    s.pins[i].remove(&cid);
+                } else if label != lib.tag
+                    && !s.files.contains_key(&cid)
+                    && let Ok(f) = nodes[i].stat(&cid)
+                {
+                    self.db.cache(&cid, &f)?;
+                    s.files.insert(cid, f);
+                }
+            }
+        }
+        publish(s);
+        Ok(())
+    }
+}

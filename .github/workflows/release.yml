@@ -1,0 +1,169 @@
+name: Release Archivist
+run-name: ${{ github.event_name == 'push' && github.ref_name || 'Preview' }} · Archivist
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+      - '[0-9]+.[0-9]+.[0-9]+*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to test without publishing
+        required: true
+        default: v0.0.0-preview.1
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    if: github.event_name == 'workflow_dispatch' || !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      number: ${{ steps.parse.outputs.number }}
+      prerelease: ${{ steps.parse.outputs.prerelease }}
+    steps:
+      - name: Validate the version before starting builds
+        id: parse
+        env:
+          TAG: ${{ inputs.version || github.ref_name }}
+        shell: python
+        run: |
+          import os, re, sys
+          tag = os.environ["TAG"]
+          integer = r"(?:0|[1-9][0-9]*)"
+          identifier = r"[0-9A-Za-z-]+"
+          suffix = rf"{identifier}(?:\.{identifier})*"
+          version = re.fullmatch(
+              rf"v?({integer}\.{integer}\.{integer})(?:-({suffix}))?(?:\+{suffix})?", tag
+          )
+          if not version or any(
+              part.isdigit() and len(part) > 1 and part.startswith("0")
+              for part in (version[2] or "").split(".")
+          ):
+              sys.exit("Expected a version tag such as v1.2.3 or v1.2.3-rc.1")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"number={tag.removeprefix('v')}", file=out)
+              print(f"prerelease={str(bool(version[2])).lower()}", file=out)
+
+  build:
+    needs: version
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            runner: macos-26
+            extension: zip
+          - platform: macos-amd64
+            runner: macos-26-intel
+            extension: zip
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            extension: tar.gz
+          - platform: linux-amd64
+            runner: ubuntu-24.04
+            extension: tar.gz
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_TERM_COLOR: always
+      RUSTUP_TOOLCHAIN: '1.99.1'
+      RELEASE_VERSION: ${{ needs.version.outputs.number }}
+      ARCHIVE: archivist-${{ matrix.platform }}.${{ matrix.extension }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config perl libwebkit2gtk-4.1-dev \
+            libxkbcommon-dev libxkbcommon-x11-0 libfontconfig1-dev
+
+      - name: Install Rust and verify bundled Kubo
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc --version
+          scripts/kubo.sh
+          echo "ARCHIVIST_KUBO=$PWD/.build/kubo/ipfs" >> "$GITHUB_ENV"
+
+      - name: Run unit tests and offline Kubo integration tests
+        run: cargo test --release --locked -- --include-ignored --skip example_metadata
+
+      - name: Package and verify the archive
+        run: |
+          scripts/package.sh
+          cd dist
+          case "$ARCHIVE" in
+            *.zip) unzip -tq "$ARCHIVE" ;;
+            *.tar.gz) tar -tzf "$ARCHIVE" > /dev/null ;;
+          esac
+          shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.platform }}
+          path: |
+            dist/${{ env.ARCHIVE }}
+            dist/${{ env.ARCHIVE }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    name: Verify packages and release on tag push
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+
+      - name: Verify all four packages
+        working-directory: dist
+        run: |
+          for archive in archivist-linux-{amd64,arm64}.tar.gz archivist-macos-{amd64,arm64}.zip; do
+            sha256sum "$archive" | cmp - "$archive.sha256"
+            cat "$archive.sha256" >> SHA256SUMS
+          done
+          sha256sum --check SHA256SUMS
+
+      - name: Publish the GitHub release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          current=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits" \
+            -f sha="$GITHUB_REF" -f per_page=1 --jq '.[0].sha')
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "The tag moved during the build. Refusing to publish." >&2
+            exit 1
+          fi
+          flags=()
+          if [[ "$PRERELEASE" == true ]]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "Archivist $GITHUB_REF_NAME" --generate-notes \
+            "${flags[@]}" archivist-linux-{amd64,arm64}.tar.gz \
+            archivist-macos-{amd64,arm64}.zip SHA256SUMS
