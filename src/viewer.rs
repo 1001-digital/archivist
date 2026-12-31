@@ -520,8 +520,8 @@ impl Viewer {
             return Ok(false);
         };
         let xid = match handle.as_raw() {
-            RawWindowHandle::Xlib(x) => x.window as u64,
-            RawWindowHandle::Xcb(x) => x.window.get() as u64,
+            RawWindowHandle::Xlib(x) => x.window,
+            RawWindowHandle::Xcb(x) => x.window.get().into(),
             _ => 0,
         };
         self.child = Some(
