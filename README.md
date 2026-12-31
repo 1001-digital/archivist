@@ -8,7 +8,7 @@ Archivist is a separate app derived from [IPFS Desktop](https://github.com/1001-
 
 ## Browse
 
-Open **Archivist.app** on macOS. Local builds are ad hoc signed and unnotarized. On Linux, extract the package and run `./archivist` with `ipfs` beside it. Run `./install-desktop-entry.sh` to add a launcher for that folder.
+On macOS, move **Archivist.app** into Applications and open it. Local builds are ad hoc signed and unnotarized. On Linux, extract the package and run `./install-for-me.sh` to install for your user and add a launcher. To keep it portable, run `./archivist` with `ipfs` beside it. The optional `./install-desktop-entry.sh` adds a launcher for that folder.
 
 1. Enter an address or ENS name and choose **Browse**. Collections appear as the account is indexed. The status bar shows progress and lets you stop the scan. Use **+** to add another account.
 2. Choose a collection to open its gallery. The **Gallery** tab shows all visible works for the selected account. Use the magnifier to search by title, collection, token ID, contract or resolved CID.
@@ -87,7 +87,7 @@ Use **Settings → Open data folder** to find `library.sqlite`, the `inline/` ca
 Use Rust 1.99 or later, Git, curl, a C/C++ toolchain, CMake, Perl with shasum and pkg-config. On macOS install Xcode command line tools. On Debian 12 install the Linux dependencies with
 
 ```sh
-sudo apt install build-essential cmake pkg-config git curl perl libwebkit2gtk-4.1-dev \
+sudo apt install build-essential cmake pkg-config git curl perl zstd libwebkit2gtk-4.1-dev \
   libxkbcommon-dev libxkbcommon-x11-0 libfontconfig1-dev mesa-vulkan-drivers \
   gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 ```
@@ -100,7 +100,9 @@ scripts/package.sh
 
 The Kubo script verifies a pinned release for macOS or Linux on arm64 or amd64. Packaging writes to `dist/`. The [release workflow](.github/workflows/release.yml) builds all four targets on semantic version tags. Manual workflow runs build artifacts without publishing a release.
 
-The [application update proposal](docs/updates.md) covers distribution, signed updates and recovery for macOS and Linux. Current builds still require manual replacement.
+Official macOS and per-user Linux installs support [signed Rune updates](docs/updates.md). In **Settings → Updates**, check manually or opt in to daily checks. Archivist asks before downloading and again before restarting. Older copies need one manual upgrade to an official build. Portable copies, development builds and internal previews require manual replacement.
+
+Public distribution is off by default. Local builds never contact the update service. See the [release guide](docs/release.md) for signing, private testing and publishing a stable channel.
 
 ```sh
 cargo fmt --check
@@ -119,7 +121,7 @@ Ignored offline tests require Kubo and use temporary repositories. The separate 
 | --- | --- |
 | `ARCHIVIST_HOME` | Select a separate data directory. |
 | `ARCHIVIST_KUBO` | Select a Kubo binary. |
-| `ARCHIVIST_OFFLINE` | Start bundled Kubo offline for testing. Ethereum and web access are separate. |
+| `ARCHIVIST_OFFLINE` | Start bundled Kubo offline and disable update checks. Ethereum and web access are separate. |
 | `ARCHIVIST_WAYLAND` | Keep Wayland when XWayland is also available. |
 | `ETH_RPC_URL` | Set the initial mainnet endpoint for a new profile. |
 | `EVMNOW_API_KEY` | Supply an optional index key for the session. |

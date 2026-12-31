@@ -1,23 +1,21 @@
 # Distributing and updating Archivist
 
-**Proposed design.** Publish signed builds on a static HTTPS download site. Official direct installs check for updates, show what changed and let the user choose when to restart. Use Rune’s updater for macOS and Linux. A system package manager owns updates for any copy it installs.
-
-For example, publishing `v1.2.0` would put the new packages on the download site. Someone running `1.1.0` would see the offer on their next check. Pushing a commit to `main` would have no effect on installed copies.
+Archivist uses [Rune Update](../src/updates/) for official macOS and Linux builds distributed over HTTPS. Public distribution is disabled until the release owner [configures and approves the stable channel](release.md). Pushing to `main` does not update installed copies.
 
 ## What users see
 
-1. Download Archivist for their OS and processor. On macOS, move **Archivist.app** into Applications. On Linux, choose **Install for me** to get a per-user installation and desktop entry. Existing builds need this one manual upgrade to acquire the updater.
-2. On the second interactive launch, ask **Check for updates automatically?** Explain the daily check and make the setting reversible. Always offer **Check for updates** beside the installed version in **Settings → Updates** on eligible builds. This works independently of **Save connections**.
-3. When a release is available, mark the settings gear and add a tray entry. Show the version, release notes, size, **Download update** and **Later**. Keep the current view open. After verification, offer **Restart and update** or **Later**. Closing a window never grants restart permission.
-4. If work is active, explain what must finish. For example, “Pinning 2 of 4 items. You can restart when pinning finishes.” Keep the verified update ready. A later restart still requires a click.
+1. Install an official build. On macOS, move **Archivist.app** into Applications. On Linux, extract the tarball and run `./install-for-me.sh` to create a per-user installation and desktop entry. Older copies need this one manual upgrade.
+2. On the second interactive launch, Archivist asks **Check for updates automatically?** Daily checks are opt-in. **Settings → Updates** shows the installed version, a daily check switch and a **Check for updates** button. Changes take effect independently of **Save connections**.
+3. When a release is available, a badge on Settings and a tray entry point to the version, release notes and download size. Choose **Download update** or **Later**. After verification, choose **Restart and update** or **Later**. Closing a window never grants restart permission.
+4. If work is active or connection edits are unsaved, the restart button explains what needs to finish. Restarting still requires a click.
 
-Run checks off the UI thread. Spread daily checks with a small random delay and back off after failures. A manual check shows progress and the result inline. Disable background checks in development, offline, headless, test and helper processes. Fetch one shared feed without identifiers, addresses, CIDs, paths or node information. The host still sees ordinary network metadata, including the IP address.
+Checks run in the background. The app saves the choice and next check time in `updates/preferences.json` in the active profile. It spreads daily checks with a random delay and backs off after failures. Development, offline, headless, smoke and helper processes skip checks. Every client fetches the same feed. Requests exclude account identifiers, CIDs, paths and node information. The host sees ordinary network metadata, including the IP address.
 
 ## Distribution
 
-The [release workflow](../.github/workflows/release.yml) already tests four builds, packages Kubo with each, verifies checksums and creates a GitHub Release on a version tag. The source repository is private. [GitHub Releases require repository read access](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases).
+The [release workflow](../.github/workflows/release.yml) packages Kubo with each of four builds and records tagged releases in the private GitHub repository. [GitHub Releases require repository read access](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases).
 
-Keep GitHub as the internal release record. For public distribution, publish only approved binaries, licenses, checksums, curated release notes and update metadata to a separate static bucket behind a 1001-controlled HTTPS domain. Keep private commit history and GitHub credentials out of downloads. For a closed pilot, use authenticated downloads and manual installation until a public channel is approved.
+Once enabled, a protected stable tag such as `v1.2.0` starts the official build and approval process. The [publisher](../scripts/release/release.py) uploads approved binaries, licenses, checksums, curated release notes and update metadata to a separate static bucket behind a 1001-controlled HTTPS domain. People running 1.1.0 see the offer on their next check after promotion. See the [release guide](release.md) for the required configuration and recovery steps.
 
 | Example path under the download host | Purpose |
 | --- | --- |
@@ -39,10 +37,10 @@ The conventional macOS option is [Sparkle](https://sparkle-project.org/documenta
 ## Release procedure
 
 1. Tag a reviewed commit, for example `v1.2.0`. Use the normalized tag as the packaged version, including `VERSION`, the updater and a side-effect-free `archivist --version`. Preserve the numeric Mac bundle build number. Manual builds and prereleases never advance stable.
-2. Extend [packaging](../scripts/package.sh). Sign the bundled executable and Mac app with Developer ID, enable hardened runtime, notarize, staple the ticket to the app and verify the final ZIP. Ad hoc signing remains for development. Follow [Apple’s notarization guidance](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
+2. Use the [packaging script](../scripts/package.sh) to sign the bundled executable and Mac app with Developer ID, enable hardened runtime, notarize, staple the ticket to the app and verify the final ZIP. Ad hoc signing remains for development. Follow [Apple’s notarization guidance](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 3. Keep the Linux tarball for first installs. Sign the checksum list and publish verification instructions with the release key fingerprint in a separate trusted location. Include `bin/archivist`, `bin/ipfs`, resources and licenses in the managed install and full `.tar.zst` update. Write Rune’s `install.json` receipt during installation. Verify the installer copies Kubo and preserves executable permissions. Keep install and profile paths disjoint, including custom `ARCHIVIST_HOME` paths.
 4. Use Rune’s schema 1 manifest tools in a protected signing job. Sign each final target with an Ed25519 key held separately from the hosting credentials. Bind app, artifact, channel, increasing release sequence, version, platform, byte length and SHA-256. Embed the verification key in the app. Plan key rotation through a release trusted by the previous key.
-5. Upload immutable artifacts first. Fetch and verify all four from the destination. Serialize promotion and reject a stale build before atomically replacing the stable index last. A failed build leaves the last working index available.
+5. Upload immutable artifacts first. Fetch and verify all six archives and signed metadata from the destination. Serialize promotion and reject a stale build before atomically replacing the stable index last. A failed build leaves the last working index available.
 
 | Workflow build | Rune update target | Update payload |
 | --- | --- | --- |
@@ -51,7 +49,7 @@ The conventional macOS option is [Sparkle](https://sparkle-project.org/documenta
 | `linux-arm64` | `linux-arm64-zst` | tar.zst |
 | `linux-amd64` | `linux-x64-zst` | tar.zst |
 
-Accept only newer stable versions and enforce Rune’s persisted sequence checks. Restrict downloads and redirects to approved HTTPS origins. Rune’s [target signatures](https://github.com/anomalyco/rune/blob/79f486732d8f0e331b8d553b360a0a2c7720dbeb/crates/rune-update/src/trust.rs) exclude notes, URLs and the required flag. Render bounded plain text and keep restart policy local. Verify the staged package, architecture and version before replacement. On macOS also check the expected signing team and bundle identifier.
+Accept only newer stable versions and enforce Rune’s persisted sequence checks. Use the exact HTTPS origin embedded in the app. Reject redirects. Rune’s [target signatures](https://github.com/anomalyco/rune/blob/79f486732d8f0e331b8d553b360a0a2c7720dbeb/crates/rune-update/src/trust.rs) exclude notes, URLs and the required flag. Render bounded plain text and keep restart policy local. Verify the staged package, architecture and version before replacement. On macOS also check the expected signing team and bundle identifier.
 
 ## Safe restart and recovery
 
@@ -64,4 +62,4 @@ Accept only newer stable versions and enforce Rune’s persisted sequence checks
 
 Start with two private test releases and throwaway profiles. Test all four targets, including interrupted downloads, bad signatures, stale feeds, wrong architecture, a busy pin batch, insufficient space, failed relaunch and successful rollback. Confirm the same library, peer ID, pinned contents and desktop launcher survive the upgrade.
 
-Ship the download page and manual checks first. Enable in-app installation after those tests pass. Public distribution requires a chosen hostname, protected signing credentials and an explicit decision to make the binaries public.
+Keep public distribution disabled during these tests. The first promotion requires a chosen hostname, protected signing credentials, an approved release tag and an explicit decision to make the binaries public.

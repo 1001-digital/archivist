@@ -1,0 +1,13 @@
+[package]
+name = "archivist-sign"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "archivist-sign"
+path = "sign.rs"
+
+[dependencies]
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "79f486732d8f0e331b8d553b360a0a2c7720dbeb", default-features = false, features = ["manifest-sign"] }
+rune-base64 = { git = "https://github.com/anomalyco/rune", rev = "79f486732d8f0e331b8d553b360a0a2c7720dbeb" }

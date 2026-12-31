@@ -21,6 +21,10 @@ concurrency:
   group: desktop-release-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  RUSTUP_TOOLCHAIN: '1.99.1'
+  ARCHIVIST_UPDATE_SEQUENCE: ${{ github.run_number }}
+
 jobs:
   version:
     if: github.event_name == 'workflow_dispatch' || !github.event.deleted
@@ -29,11 +33,15 @@ jobs:
     outputs:
       number: ${{ steps.parse.outputs.number }}
       prerelease: ${{ steps.parse.outputs.prerelease }}
+      official: ${{ steps.parse.outputs.official }}
     steps:
       - name: Validate the version before starting builds
         id: parse
         env:
           TAG: ${{ inputs.version || github.ref_name }}
+          PUBLISH: ${{ vars.ARCHIVIST_PUBLISH_STABLE }}
+          TAG_PUSH: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+          PROTECTED: ${{ github.ref_protected }}
         shell: python
         run: |
           import os, re, sys
@@ -49,7 +57,12 @@ jobs:
               for part in (version[2] or "").split(".")
           ):
               sys.exit("Expected a version tag such as v1.2.3 or v1.2.3-rc.1")
+          official = (os.environ["PUBLISH"] == "true" and os.environ["TAG_PUSH"] == "true"
+                      and tag.removeprefix("v") == version[1])
+          if official and os.environ["PROTECTED"] != "true":
+              sys.exit("Stable releases require a protected tag")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"official={str(official).lower()}", file=out)
               print(f"number={tag.removeprefix('v')}", file=out)
               print(f"prerelease={str(bool(version[2])).lower()}", file=out)
 
@@ -58,6 +71,7 @@ jobs:
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    environment: ${{ needs.version.outputs.official == 'true' && startsWith(matrix.platform, 'macos-') && 'archivist-mac-signing' || 'archivist-builds' }}
     strategy:
       fail-fast: false
       matrix:
@@ -77,8 +91,10 @@ jobs:
     env:
       CARGO_BUILD_JOBS: '2'
       CARGO_TERM_COLOR: always
-      RUSTUP_TOOLCHAIN: '1.99.1'
       RELEASE_VERSION: ${{ needs.version.outputs.number }}
+      ARCHIVIST_UPDATE_PUBLIC_KEY: ${{ needs.version.outputs.official == 'true' && vars.ARCHIVIST_UPDATE_PUBLIC_KEY || '' }}
+      ARCHIVIST_UPDATE_ORIGIN: ${{ needs.version.outputs.official == 'true' && vars.ARCHIVIST_UPDATE_ORIGIN || '' }}
+      ARCHIVIST_MAC_TEAM_ID: ${{ needs.version.outputs.official == 'true' && vars.ARCHIVIST_MAC_TEAM_ID || '' }}
       ARCHIVE: archivist-${{ matrix.platform }}.${{ matrix.extension }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,8 +106,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config perl libwebkit2gtk-4.1-dev \
+            build-essential cmake pkg-config perl zstd libwebkit2gtk-4.1-dev \
             libxkbcommon-dev libxkbcommon-x11-0 libfontconfig1-dev
+
+      - name: Validate the official build settings
+        if: needs.version.outputs.official == 'true'
+        run: |
+          : "${ARCHIVIST_MAC_TEAM_ID:?}"
+          python3 scripts/release/release.py check dist "docs/releases/$RELEASE_VERSION.txt"
 
       - name: Install Rust and verify bundled Kubo
         run: |
@@ -103,13 +125,57 @@ jobs:
       - name: Run unit tests and offline Kubo integration tests
         run: cargo test --release --locked -- --include-ignored --skip example_metadata
 
-      - name: Package and verify the archive
+      - name: Test release signing and promotion offline
+        if: matrix.platform == 'linux-amd64'
         run: |
-          scripts/package.sh
-          cd dist
+          cargo build --locked --target-dir target --manifest-path scripts/release/Cargo.toml
+          python3 -B scripts/release/test_release.py
+
+      - name: Sign, notarize and package macOS
+        if: needs.version.outputs.official == 'true' && runner.os == 'macOS'
+        env:
+          ARCHIVIST_OFFICIAL: '1'
+          ARCHIVIST_MAC_SIGN_IDENTITY: ${{ vars.ARCHIVIST_MAC_SIGN_IDENTITY }}
+          ARCHIVIST_MAC_CERT_B64: ${{ secrets.ARCHIVIST_MAC_CERT_B64 }}
+          ARCHIVIST_MAC_CERT_PASSWORD: ${{ secrets.ARCHIVIST_MAC_CERT_PASSWORD }}
+          ARCHIVIST_NOTARY_KEY_B64: ${{ secrets.ARCHIVIST_NOTARY_KEY_B64 }}
+          ARCHIVIST_NOTARY_KEY_ID: ${{ vars.ARCHIVIST_NOTARY_KEY_ID }}
+          ARCHIVIST_NOTARY_ISSUER: ${{ vars.ARCHIVIST_NOTARY_ISSUER }}
+        run: scripts/release/mac-signing.sh
+
+      - name: Package Linux or development build
+        if: needs.version.outputs.official != 'true' || runner.os == 'Linux'
+        env:
+          ARCHIVIST_OFFICIAL: ${{ needs.version.outputs.official == 'true' && '1' || '0' }}
+        run: scripts/package.sh
+
+      - name: Verify the Linux installer and update layout
+        if: runner.os == 'Linux'
+        run: scripts/test-linux-package.sh
+
+      - name: Check archives and compute transfer checksums
+        working-directory: dist
+        run: |
           case "$ARCHIVE" in
-            *.zip) unzip -tq "$ARCHIVE" ;;
-            *.tar.gz) tar -tzf "$ARCHIVE" > /dev/null ;;
+            *.zip)
+              unzip -tq "$ARCHIVE"
+              arch=arm64
+              if [[ "$ARCHIVE" == *amd64* ]]; then arch=x86_64; fi
+              for file in Archivist.app/Contents/MacOS/{archivist,ipfs}; do
+                lipo "$file" -verify_arch "$arch"
+              done
+              ;;
+            *.tar.gz)
+              tar -tzf "$ARCHIVE" > /dev/null
+              arch=AArch64
+              if [[ "$ARCHIVE" == *amd64* ]]; then arch=X86-64; fi
+              for file in "${ARCHIVE%.tar.gz}"/{archivist,ipfs}; do
+                readelf -h "$file" | grep -E "Machine:.*$arch"
+              done
+              update="${ARCHIVE%.gz}.zst"
+              zstd -t "$update"
+              shasum -a 256 "$update" > "$update.sha256"
+              ;;
           esac
           shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
 
@@ -119,51 +185,161 @@ jobs:
           path: |
             dist/${{ env.ARCHIVE }}
             dist/${{ env.ARCHIVE }}.sha256
+            dist/archivist-${{ matrix.platform }}.tar.zst
+            dist/archivist-${{ matrix.platform }}.tar.zst.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
 
-  release:
-    name: Verify packages and release on tag push
+  sign:
+    name: Sign update metadata
     needs: [version, build]
+    if: needs.version.outputs.official == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    permissions:
-      contents: write
+    environment: archivist-signing
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: package-*
           merge-multiple: true
           path: dist
-
-      - name: Verify all four packages
-        working-directory: dist
+      - name: Check tag and packages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          for archive in archivist-linux-{amd64,arm64}.tar.gz archivist-macos-{amd64,arm64}.zip; do
-            sha256sum "$archive" | cmp - "$archive.sha256"
-            cat "$archive.sha256" >> SHA256SUMS
-          done
-          sha256sum --check SHA256SUMS
+          scripts/release/check-tag.sh
+          scripts/release/verify-packages.sh
+      - name: Build the pinned signer
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo build --locked --target-dir target --manifest-path scripts/release/Cargo.toml
+      - name: Sign six packages and four update targets
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.number }}
+          ARCHIVIST_UPDATE_ORIGIN: ${{ vars.ARCHIVIST_UPDATE_ORIGIN }}
+          ARCHIVIST_UPDATE_PUBLIC_KEY: ${{ vars.ARCHIVIST_UPDATE_PUBLIC_KEY }}
+          ARCHIVIST_UPDATE_SIGNING_KEY: ${{ secrets.ARCHIVIST_UPDATE_SIGNING_KEY }}
+        run: python3 scripts/release/release.py sign dist "docs/releases/$RELEASE_VERSION.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-metadata
+          path: |
+            dist/latest.json
+            dist/NOTES.txt
+            dist/SHA256SUMS
+            dist/SHA256SUMS.sig
+            dist/archivist.pem
+          if-no-files-found: error
+          retention-days: 7
 
+  release:
+    name: Verify all packages and record the GitHub release
+    needs: [version, build, sign]
+    if: >-
+      !cancelled() && needs.version.result == 'success' && needs.build.result == 'success' &&
+      (needs.version.outputs.official == 'false' || needs.sign.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+      - name: Verify the transfer checksums
+        env:
+          OFFICIAL: ${{ needs.version.outputs.official }}
+        run: |
+          if [[ "$OFFICIAL" == true ]]; then
+            scripts/release/verify-packages.sh
+          else
+            scripts/release/verify-packages.sh > dist/SHA256SUMS
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.version.outputs.official == 'true'
+        with:
+          name: signed-metadata
+          path: dist
+      - run: sha256sum --check SHA256SUMS
+        working-directory: dist
       - name: Publish the GitHub release
         if: github.event_name == 'push' && github.ref_type == 'tag'
-        working-directory: dist
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
+          OFFICIAL: ${{ needs.version.outputs.official }}
         run: |
-          current=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits" \
-            -f sha="$GITHUB_REF" -f per_page=1 --jq '.[0].sha')
-          if [[ "$current" != "$GITHUB_SHA" ]]; then
-            echo "The tag moved during the build. Refusing to publish." >&2
-            exit 1
-          fi
+          scripts/release/check-tag.sh
+          cd dist
           flags=()
+          extra=()
           if [[ "$PRERELEASE" == true ]]; then
             flags+=(--prerelease --latest=false)
           fi
+          if [[ "$OFFICIAL" == true ]]; then
+            extra+=(latest.json NOTES.txt SHA256SUMS.sig archivist.pem)
+          fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Archivist $GITHUB_REF_NAME" --generate-notes \
-            "${flags[@]}" archivist-linux-{amd64,arm64}.tar.gz \
-            archivist-macos-{amd64,arm64}.zip SHA256SUMS
+            "${flags[@]}" archivist-linux-{amd64,arm64}.tar.{gz,zst} \
+            archivist-macos-{amd64,arm64}.zip SHA256SUMS "${extra[@]}"
+
+  publish:
+    name: Verify downloads and promote stable
+    needs: [version, release]
+    if: needs.version.outputs.official == 'true' && github.ref_protected && vars.ARCHIVIST_PUBLISH_STABLE == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: archivist-publishing
+    concurrency:
+      group: archivist-stable
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the exact private release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          scripts/release/check-tag.sh
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir dist
+      - name: Build the pinned verifier
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo build --locked --target-dir target --manifest-path scripts/release/Cargo.toml
+      - name: Publish with a short-lived hosting role
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.number }}
+          ARCHIVIST_UPDATE_ORIGIN: ${{ vars.ARCHIVIST_UPDATE_ORIGIN }}
+          ARCHIVIST_UPDATE_PUBLIC_KEY: ${{ vars.ARCHIVIST_UPDATE_PUBLIC_KEY }}
+          ARCHIVIST_RELEASE_BUCKET: ${{ vars.ARCHIVIST_RELEASE_BUCKET }}
+          ARCHIVIST_FIRST_RELEASE: ${{ vars.ARCHIVIST_FIRST_RELEASE }}
+          ARCHIVIST_PUBLISH_STABLE: ${{ vars.ARCHIVIST_PUBLISH_STABLE }}
+          AWS_REGION: ${{ vars.ARCHIVIST_AWS_REGION }}
+          AWS_ROLE_ARN: ${{ vars.ARCHIVIST_AWS_ROLE_ARN }}
+          AWS_ROLE_SESSION_NAME: archivist-${{ github.run_id }}
+        run: |
+          : "${AWS_REGION:?}" "${AWS_ROLE_ARN:?}"
+          umask 077
+          AWS_WEB_IDENTITY_TOKEN_FILE=$(mktemp "$RUNNER_TEMP/archivist-token.XXXXXXXX")
+          export AWS_WEB_IDENTITY_TOKEN_FILE
+          trap 'rm "$AWS_WEB_IDENTITY_TOKEN_FILE"' EXIT
+          curl --fail --silent --show-error --config - \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" \
+            <<< "header = \"Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN\"" \
+            | jq -er .value > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          python3 scripts/release/release.py publish dist

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Download Archivist for macOS and Linux</title>
+<style>
+  :root { color-scheme: light dark; --paper:#faf9f6; --ink:#191c25; --muted:#505866; --link:#2344a2; --line:#d8d8d6 }
+  @media (prefers-color-scheme:dark) {
+    :root { --paper:#18191c; --ink:#f3f1ea; --muted:#c0c3ca; --link:#a7c0ff; --line:#454850 }
+  }
+  body { margin:0; background:var(--paper); color:var(--ink); font:1rem/1.6 system-ui,sans-serif }
+  main { max-width:48rem; margin:auto; padding:clamp(2rem,7vw,5rem) 1.5rem }
+  header { display:flex; gap:1.75rem; align-items:center; justify-content:space-between }
+  header svg { width:clamp(6rem,20vw,10rem); height:auto; flex:none }
+  h1 { font-size:clamp(2rem,7vw,4rem); letter-spacing:-.05em; margin:0; line-height:1.1 }
+  h2 { font-size:1.3rem; margin:0 0 .4rem; letter-spacing:-.02em }
+  p { color:var(--muted); margin:.6rem 0 }
+  a { color:var(--link); text-underline-offset:.2em }
+  a:focus-visible,summary:focus-visible { outline:3px solid var(--link); outline-offset:3px }
+  section,details { border-top:1px solid var(--line); padding:1.4rem 0 }
+  #status { margin:1.7rem 0 1rem; color:var(--ink); font-weight:550 }
+  nav { display:flex; flex-wrap:wrap; gap:.75rem; margin:1rem 0 }
+  nav a { border:1px solid var(--link); padding:.58rem 1rem; border-radius:.45rem; font-weight:550; text-decoration:none }
+  nav a:hover { background:var(--link); color:var(--paper) }
+  summary { cursor:pointer; font-weight:600 }
+  code,#notes { white-space:pre-wrap; overflow-wrap:anywhere }
+  @media(max-width:32rem){header {flex-direction:column-reverse;align-items:start;gap:1rem}}
+</style>
+<main>
+<header>
+  <div>
+    <h1>Archivist</h1>
+    <p>Browse Ethereum art collections and pin files to your own IPFS node. No wallet connection required.</p>
+  </div>
+  <svg aria-hidden="true" viewBox="0 0 160 120">
+    <g transform="rotate(-13 77 80)">
+      <rect x="21" y="12" width="76" height="88" rx="4" fill="#184D49"/>
+      <path d="M21 32H97M21 44H97M21 56H97M21 68H97M21 80H97" stroke="#96C6AB" stroke-width="2"/>
+    </g>
+    <g transform="rotate(13 87 80)">
+      <rect x="63" y="12" width="76" height="88" rx="4" fill="#CF4F2C"/>
+      <circle cx="101" cy="58" r="31" fill="#FAB556"/>
+    </g>
+    <rect x="41" y="26" width="78" height="88" rx="4" fill="#EFE9D8" stroke="#191C25" stroke-opacity=".14"/>
+    <circle cx="80" cy="70" r="29" fill="#2344A2"/>
+    <path d="M51 70a29 29 0 0 1 58 0" fill="#171C23"/>
+    <circle cx="80" cy="61" r="13" fill="#F87245"/>
+    <path d="M51 70h58M52 75h56M54 80h52M56 85h48M60 90h40M65 95h30" stroke="#EFE9D8" stroke-width="2"/>
+  </svg>
+</header>
+<p id="status" role="status"></p>
+<noscript>Enable JavaScript for download links or open the <a href="./stable/latest.json">release manifest</a>.</noscript>
+<div id="release" hidden>
+  <section>
+    <h2>macOS</h2>
+    <nav aria-label="Download for macOS">
+      <a data-file="archivist-macos-arm64.zip">Apple silicon · ZIP</a>
+      <a data-file="archivist-macos-amd64.zip">Intel · ZIP</a>
+    </nav>
+    <p>Open the ZIP and move <strong>Archivist.app</strong> into Applications.</p>
+  </section>
+  <section>
+    <h2>Linux</h2>
+    <nav aria-label="Download for Linux">
+      <a data-file="archivist-linux-amd64.tar.gz">Intel or AMD 64-bit · tar.gz</a>
+      <a data-file="archivist-linux-arm64.tar.gz">ARM64 · tar.gz</a>
+    </nav>
+    <p>Extract the archive. Open a terminal in the extracted folder and run <code>./install-for-me.sh</code> to install for your user, or <code>./archivist</code> to run the portable version.</p>
+  </section>
+  <section>
+    <h2>What changed</h2>
+    <p id="notes"></p>
+  </section>
+  <details>
+    <summary>Verify your download</summary>
+    <p>Save the <a data-file="SHA256SUMS">checksums</a>, <a data-file="SHA256SUMS.sig">signature</a> and <a data-file="archivist.pem">verification key</a> beside your download.</p>
+    <p>Use OpenSSL 3 or later. Compare the first command’s fingerprint with the one published separately by 1001, then verify the signature.</p>
+    <code>openssl pkey -pubin -in archivist.pem -outform DER | openssl dgst -sha256
+openssl pkeyutl -verify -rawin -pubin -inkey archivist.pem -sigfile SHA256SUMS.sig -in SHA256SUMS</code>
+    <p>If both checks pass, run <code>shasum -a 256</code> followed by the archive filename. Match the result to that file’s entry in SHA256SUMS before opening it.</p>
+  </details>
+</div>
+</main>
+<script>
+  const statusLine = document.getElementById("status");
+  statusLine.textContent = "Checking the latest release…";
+  async function load() {
+    const response = await fetch("./stable/latest.json", {cache:"no-cache", redirect:"error", credentials:"omit"});
+    if (!response.ok) throw new Error();
+    const {app, channel, release} = await response.json();
+    if (app !== "art.1001.archivist" || channel !== "stable" ||
+        typeof release.version !== "string" || !/^\d{1,10}\.\d{1,10}\.\d{1,10}$/.test(release.version)) throw new Error();
+    for (const link of document.querySelectorAll("a[data-file]")) {
+      link.href = "./releases/" + release.version + "/" + link.dataset.file;
+    }
+    document.getElementById("notes").textContent = String(release.notes).slice(0, 2000);
+    statusLine.textContent = "Download version " + release.version;
+    document.getElementById("release").hidden = false;
+  }
+  load().catch(() => { statusLine.textContent = "Downloads are unavailable. Reload the page to try again."; });
+</script>
+</html>
