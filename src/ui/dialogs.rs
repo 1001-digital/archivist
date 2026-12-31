@@ -1180,7 +1180,134 @@ fn manage_collections(s: &State, p: Style) -> El {
     stack().child(dialog_scroll(list).key("filters").max_h(370.))
 }
 
+fn choose_local(s: &mut State, tx: &mut Tx, folder: bool) {
+    s.pin_picker += 1;
+    let request = s.pin_picker;
+    let kind = if folder { "folder" } else { "file" };
+    let options = FileDialogOptions {
+        title: format!("Choose a {kind} to pin"),
+        confirm_label: Some("Choose".into()),
+        ..Default::default()
+    };
+    let selected = move |s: &mut State, result: FileDialogResult, tx: &mut Tx| {
+        if s.panel != Panel::Pin || s.pin_picker != request || s.scan.is_some() {
+            return;
+        }
+        match result {
+            Ok(Some(path)) => {
+                s.local_pin = Some((path, folder));
+                s.field_error = None;
+                s.notice.clear();
+                tx.focus("change-pin", true);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                s.notice.clear();
+                s.field_error = Some((
+                    "pin-picker",
+                    format!("Couldn’t open the {kind} picker. Try again. {error}"),
+                ));
+            }
+        }
+    };
+    if folder {
+        tx.open_folder(options, selected)
+    } else {
+        tx.open_file(options, selected)
+    }
+}
+
+fn local_pin(s: &State, p: Style, path: &std::path::Path, folder: bool) -> El {
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    let mut body = stack()
+        .child(
+            p.label(
+                "Anyone with the content ID (CID) can download this snapshot from IPFS.",
+                14.,
+                400.,
+                p.fg,
+            )
+            .key("pin-disclosure")
+            .w_full()
+            .wrap(),
+        )
+        .child(
+            p.label(name, 16., 600., p.fg)
+                .key("pin-name")
+                .help(path.display().to_string())
+                .selectable(true)
+                .w_full()
+                .wrap_anywhere(),
+        )
+        .child(caption(
+            "Archivist syncs the snapshot to connected nodes. Later edits aren’t included.",
+            p,
+        ));
+    if folder {
+        body = body.child(caption(
+            "Archivist skips names starting with a dot. Symlinks and special files block pinning.",
+            p,
+        ));
+    }
+    let footer = row().key("local-pin-actions").w_full().center_y().gap(12.);
+    let footer = if s.scan.is_some() {
+        footer
+            .child(
+                p.label(&s.progress, 13., 400., p.muted)
+                    .role("status")
+                    .grow(1.)
+                    .min_w(0.)
+                    .truncate()
+                    .help(s.progress.clone()),
+            )
+            .child(btn(p, "stop-pin", "Stop", |s, tx| {
+                s.cancel_scan();
+                tx.focus("change-pin", true)
+            }))
+    } else {
+        let (label, picker) = if folder {
+            ("Pin folder", "choose-folder")
+        } else {
+            ("Pin file", "choose-file")
+        };
+        footer
+            .child(back_link(s, p, "change-pin", "Back", move |s, tx| {
+                s.local_pin = None;
+                s.notice.clear();
+                tx.focus(picker, true)
+            }))
+            .child(gap())
+            .child(primary(p, "pin-local", label, |s, tx| {
+                s.pin_local();
+                if s.scan.is_some() {
+                    tx.focus("stop-pin", true)
+                }
+            }))
+    };
+    stack().child(dialog_scroll(body)).child(footer)
+}
+
 fn pin(s: &State, p: Style) -> El {
+    let picker = |folder| {
+        let (key, label, symbol) = if folder {
+            ("choose-folder", "Choose folder…", "folder")
+        } else {
+            ("choose-file", "Choose file…", "file")
+        };
+        Button::new(label)
+            .variant(B::Neutral)
+            .leading(icon(s, symbol, 16., p.fg))
+            .disabled(s.scan.is_some())
+            .on_press(move |s: &mut State, tx: &mut Tx| choose_local(s, tx, folder))
+            .build(p.k)
+            .key(key)
+            .grow(1.)
+            .press_on_return()
+            .focus_ring(2., 2., p.k.c.border_focus)
+    };
     let footer = if s.scan.is_some() {
         row()
             .w_full()
@@ -1209,7 +1336,20 @@ fn pin(s: &State, p: Style) -> El {
     } else {
         actions(p, "Continue", |s, _| s.lookup())
     };
+    let choices = row()
+        .w_full()
+        .gap(12.)
+        .child(picker(false))
+        .child(picker(true));
+    let error = s.field_error.as_ref().filter(|(k, _)| *k == "pin-picker");
     stack()
+        .child(
+            rune_kit_core::Field::new()
+                .error_opt(error.map(|(_, message)| message))
+                .control(choices)
+                .build(p.k),
+        )
+        .child(rule(p))
         .child(field(
             s,
             p,
@@ -1328,7 +1468,17 @@ pub(super) fn panel(
         Panel::Artwork => ("Artwork options", viewer::options(s, p)),
         Panel::Collection => ("Collection options", collection_options(s, p)),
         Panel::DropCollection => ("Remove collection?", drop_collection(s, p)),
-        Panel::Pin => ("Pin", pin(s, p)),
+        Panel::Pin => match &s.local_pin {
+            Some((path, folder)) => {
+                let title = if s.scan.is_some() {
+                    "Pinning to IPFS"
+                } else {
+                    "Pin to IPFS?"
+                };
+                (title, local_pin(s, p, path, *folder))
+            }
+            None => ("Pin", pin(s, p)),
+        },
         Panel::Settings => ("Settings", settings(s, p)),
         Panel::Scope => ("Pin", scope(s, p)),
         Panel::Review => ("Review import", review(s, p)),

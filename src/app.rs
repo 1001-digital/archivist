@@ -127,6 +127,8 @@ pub struct State {
     pub theme: rune_kit_core::KitTheme,
     pub view_idx: Option<usize>,
     pub file: Option<File>,
+    pub local_pin: Option<(PathBuf, bool)>,
+    pub pin_picker: u64,
     pub opening_folder: Option<String>,
     folders: Vec<(File, Vec<File>)>,
     pub icons: HashMap<&'static str, Image>,
@@ -210,6 +212,8 @@ impl State {
             theme: crate::ui::theme(),
             view_idx: None,
             file: None,
+            local_pin: None,
+            pin_picker: 0,
             opening_folder: None,
             folders: vec![],
             icons: HashMap::new(),
@@ -463,6 +467,9 @@ impl State {
         }
     }
     pub fn show(&mut self, p: Panel, tx: &mut Tx) {
+        if self.local_pin.is_some() && self.scan.is_some() {
+            return;
+        }
         self.field_error = None;
         self.sort_menu.close();
         if p == Panel::Pin && self.importing || p == Panel::Account && self.scan.is_some() {
@@ -476,10 +483,15 @@ impl State {
         if p != Panel::HtmlNetwork {
             self.file_player = None;
         }
+        self.local_pin = None;
         self.panel = p;
         self.notice.clear();
         match p {
             Panel::Pin | Panel::Account => {
+                if p == Panel::Pin {
+                    self.opening_folder = None;
+                    self.pin_picker += 1;
+                }
                 self.scope = None;
                 self.input.clear();
                 self.ids.clear();
@@ -514,6 +526,7 @@ impl State {
         self.field_error = None;
         self.sort_menu.close();
         if self.panel == Panel::Pin {
+            self.local_pin = None;
             self.cancel_scan()
         }
         if t != Tab::Gallery {
@@ -541,6 +554,7 @@ impl State {
         self.sort_menu.close();
         if self.panel != Panel::None {
             if self.panel == Panel::Pin {
+                self.local_pin = None;
                 self.cancel_scan()
             }
             self.panel = match self.panel {
@@ -700,22 +714,12 @@ impl State {
         }
     }
     pub fn pin_file(&mut self) {
-        let Some(f) = &self.file else { return };
-        let cid = f.cid.clone();
-        let name = f.name.clone();
-        let w = Work {
-            title: name,
-            paths: vec![cid.clone()],
-            image: cid.clone(),
-            fingerprint: cid.clone(),
-            ..Default::default()
-        };
-        self.jobs_page = 0;
-        self.lib.add(vec![w], None, Default::default());
-        let _ = self.db.cache(&cid, f);
-        self.snap.files.insert(cid, f.clone());
-        self.save();
-        self.goto(Tab::Activity)
+        if let Some(file) = self.file.clone() {
+            match self.manage_file(file) {
+                Ok(()) => self.goto(Tab::Activity),
+                Err(e) => self.notice = format!("Could not save this pin. {e}"),
+            }
+        }
     }
     pub fn retry_metadata(&mut self) {
         if let Some(src) = self.review.source.clone() {

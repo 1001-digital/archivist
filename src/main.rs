@@ -256,7 +256,16 @@ fn main() -> anyhow::Result<()> {
                     s.sample();
                     s.tab = Tab::Files
                 }),
-                ("pin", |s| s.panel = Panel::Pin),
+                ("pin", |s| {
+                    s.tab = Tab::Files;
+                    s.panel = Panel::Pin;
+                }),
+                ("pin-folder", |s| {
+                    s.sample();
+                    s.tab = Tab::Files;
+                    s.panel = Panel::Pin;
+                    s.local_pin = Some(("Studio archive".into(), true));
+                }),
                 ("dark", |s| s.lib.settings.theme = 2),
                 ("settings", |s| s.panel = Panel::Settings),
                 ("sample", |s| s.sample()),

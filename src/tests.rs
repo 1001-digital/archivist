@@ -206,6 +206,135 @@ pub(crate) fn local_add(repo: &std::path::Path, name: &str, bytes: &[u8]) -> Str
 }
 #[test]
 #[ignore = "uses the bundled offline Kubo"]
+fn pin_local_from_files() -> anyhow::Result<()> {
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+
+    fn wait_for_io(rt: &mut rune::Runtime<State>) {
+        let start = Instant::now();
+        while rt.state.scan.is_some() || rt.state.opening_folder.is_some() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{}",
+                rt.state.progress
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            rt.frame(0.);
+        }
+    }
+
+    let home = tempfile::tempdir()?;
+    let data = home.path().join("archive");
+    let daemon = Daemon::start(&data.join("kubo"), true)?;
+    let path = data.join("library.sqlite");
+    let db = Store::open(&path)?;
+    let lib = db.load()?;
+    let mut worker = Engine {
+        db: Store::open(&path)?,
+        local: daemon.node.clone(),
+        snap: Snapshot::default(),
+        revision: Arc::default(),
+    };
+    let mut rt = library_ui(db, lib);
+    rt.update(|s, _| {
+        s.node = Some(daemon.node.clone());
+        s.root = data.clone();
+        s.headless = false;
+    });
+    rt.frame(0.);
+    rt.click("Files");
+    rt.click("start-pin");
+    rt.click("choose-folder");
+    rt.resolve_file_dialog(Some(home.path().to_owned()))
+        .unwrap();
+    rt.frame(0.);
+    rt.click("pin-local");
+    wait_for_io(&mut rt);
+    assert!(
+        rt.state.notice.contains("data folder"),
+        "{}",
+        rt.state.notice
+    );
+    assert!(rt.state.lib.items.is_empty());
+    rt.click("change-pin");
+
+    let folder = home.path().join("My folder");
+    fs::create_dir(&folder)?;
+    let file = folder.join("My file.json");
+    fs::write(&file, br#"{"test":1}"#)?;
+    for (i, (kind, path)) in [
+        ("choose-file", &file),
+        ("choose-file", &file),
+        ("choose-folder", &folder),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if i > 0 {
+            rt.click("pin");
+        }
+        rt.click(kind);
+        rt.resolve_file_dialog(Some(path.clone())).unwrap();
+        rt.frame(0.);
+        rt.click("pin-local");
+        wait_for_io(&mut rt);
+        assert_eq!(rt.state.panel, crate::Panel::None, "{}", rt.state.notice);
+        assert!(rt.state.tab == Tab::Files);
+        assert!(rt.state.local_pin.is_none());
+        assert_eq!(rt.state.file_rows().len(), if i == 2 { 2 } else { 1 });
+        let selected = rt
+            .state
+            .file_rows()
+            .iter()
+            .find(|r| rt.state.file_table.is_selected(&r.id))
+            .unwrap();
+        assert_eq!(
+            selected.file.name,
+            path.file_name().unwrap().to_str().unwrap()
+        );
+    }
+    fs::remove_dir_all(&folder)?;
+    let lib = worker.db.load()?;
+    assert_eq!(lib.items.len(), 2);
+    assert!(!serde_json::to_string(&lib)?.contains(&*home.path().to_string_lossy()));
+    worker.reconcile(&lib, 0, |_| {})?;
+    assert!(lib.items.iter().all(|e| worker.snap.ready(&e.work)));
+    let cid = &lib.items[0].work.image;
+    let dir = &lib.items[1].work.image;
+    assert_eq!(worker.snap.files[cid].name, "My file.json");
+    assert_eq!(daemon.node.cat(cid, 32)?, br#"{"test":1}"#);
+    assert_eq!(daemon.node.list(dir)?[0].cid, *cid);
+    drop(rt);
+
+    let db = Store::open(&path)?;
+    let mut rt = library_ui(db, lib.clone());
+    rt.update(|s, _| {
+        s.headless = false;
+        s.node = Some(daemon.node.clone());
+        s.goto(Tab::Files);
+    });
+    rt.frame(0.);
+    assert_eq!(rt.state.file_rows()[0].file.name, "My folder");
+    rt.click("file-0");
+    wait_for_io(&mut rt);
+    assert_eq!(rt.state.current_folder().unwrap().cid, *dir);
+    assert_eq!(rt.state.file_rows()[0].file.name, "My file.json");
+    rt.click("copy-folder-cid");
+    assert_eq!(rt.take_copy_request().as_deref(), Some(dir.as_str()));
+    rt.click("Activity");
+    rt.click("cancel-1");
+    rt.click("confirm");
+    worker.reconcile(&worker.db.load()?, 0, |_| {})?;
+    let pins = daemon.node.pins()?;
+    assert!(!pins.contains_key(dir));
+    assert_eq!(pins[cid], lib.tag);
+    Ok(())
+}
+
+#[test]
+#[ignore = "uses the bundled offline Kubo"]
 fn existing_image_pin_opens_in_gallery_after_restart() {
     use base64::Engine as _;
     let home = tempfile::tempdir().unwrap();

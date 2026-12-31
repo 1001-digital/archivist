@@ -43,6 +43,16 @@ In the detached viewer, Escape exits full screen first. Press it again or use th
 
 In **Files**, select **Name** to reverse the sort order. Gallery keeps its own sort order. Click a file once to inspect it, or use the arrow keys and press Return. In **Stats**, use the arrow keys to reach a collection or an underlined count and press Return to open it.
 
+## Pin a local file or folder
+
+1. In **Files**, choose **Pin…** and then **Choose file…** or **Choose folder…**. You can do this without adding an Ethereum account.
+2. Check the selection before choosing **Pin file** or **Pin folder**. **Anyone with the content ID (CID) can retrieve the data over IPFS.** Folder contents include filenames and subfolders. Leave private data out.
+3. Archivist selects the imported item in **Files**. Open it to copy the CID. For a folder, use the copy button beside its name. Check **Activity** for pin and sync status or to remove a pin.
+
+Each pin saves a snapshot on the bundled node and syncs to connected nodes. You can move or delete the original. Pin again after edits to save a new snapshot. Identical content reuses the same pin. Removing a pin leaves the original and any copies held by others intact.
+
+Folder imports include empty directories and skip entries whose names start with a dot. Choose regular files and folders without symbolic links or special files. Keep the selection separate from the Archivist data folder.
+
 ## Artwork and storage
 
 | Source | Behavior |

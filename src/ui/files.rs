@@ -175,43 +175,51 @@ pub(super) fn view(s: &State, p: Style, width: f32) -> (El, String) {
             empty(
                 s,
                 p,
-                "Your pinned files",
-                "IPFS files from your collections appear here.",
+                "No pinned files yet",
+                "Pin a file, folder or IPFS link.",
             ),
             summary,
         );
     }
-    let heading = if let Some(folder) = s.current_folder() {
-        press(p, "up", "Parent folder", |s, _| s.parent_folder())
-            .h(36.)
+    let bar = row().key("files-header").h(72.).center_y().w_full();
+    let bar = if let Some(folder) = s.current_folder() {
+        let cid = folder.cid.clone();
+        let up = press(p, "up", "Parent folder", |s, _| s.parent_folder())
+            .min_h(36.)
             .shrink()
             .min_w(0.)
             .child(icon(s, "chevron-left", 16., p.muted))
             .child(
                 p.label(&folder.name, 18., 600., p.fg)
+                    .help(folder.name.clone())
                     .truncate()
                     .min_w(0.)
                     .shrink(),
+            );
+        bar.child(up).child(
+            glyph(
+                s,
+                p,
+                "copy",
+                "copy-folder-cid",
+                "Copy folder CID",
+                move |s, tx| s.copy(tx, &cid),
             )
+            .ml(8.),
+        )
     } else {
-        p.label("Pinned files", 20., 600., p.fg)
+        bar.child(p.label("Pinned files", 20., 600., p.fg).key("files-title"))
     };
-    let bar = row()
-        .h(72.)
-        .center_y()
-        .w_full()
-        .child(heading)
-        .child(gap())
-        .child(
-            Button::new("Pin…")
-                .variant(B::Submit)
-                .leading(icon(s, "plus", 15., p.k.c.submit_icon))
-                .on_press(open(Panel::Pin))
-                .build(p.k)
-                .press_on_return()
-                .key("pin")
-                .label("Pin a file or contract"),
-        );
+    let bar = bar.child(gap()).child(
+        Button::new("Pin…")
+            .variant(B::Submit)
+            .leading(icon(s, "plus", 15., p.k.c.submit_icon))
+            .on_press(open(Panel::Pin))
+            .build(p.k)
+            .press_on_return()
+            .key("pin")
+            .label("Pin a file, folder, CID, IPFS URL or Ethereum contract"),
+    );
     let body = col()
         .grow(1.)
         .min_h(0.)
@@ -229,6 +237,7 @@ pub(super) fn view(s: &State, p: Style, width: f32) -> (El, String) {
                 400.,
                 p.muted,
             )
+            .key("no-files")
         } else {
             table(s, p, width)
         });

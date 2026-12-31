@@ -324,7 +324,7 @@ fn field(
 ) -> El {
     let account = key == "owner" || key == "address" && s.panel == Panel::Account;
     let title = match key {
-        "address" if !account => "File or account",
+        "address" if !account => "IPFS or Ethereum",
         "owner" | "address" => "Ethereum address or ENS name",
         "search-input" => "Search term",
         "token-ids" => "Token IDs or ranges",

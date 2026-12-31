@@ -3,7 +3,7 @@ use crate::{
     kubo::{File, Node},
 };
 use anyhow::{Context, Result};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -191,6 +191,22 @@ impl Store {
         )?;
         Ok(())
     }
+    pub fn save_pin(&self, lib: &Library, file: &File) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        self.cache(&file.cid, file)?;
+        self.save(lib)?;
+        tx.commit()?;
+        Ok(())
+    }
+    fn cached(&self, path: &str) -> Result<Option<File>> {
+        let raw: Option<String> = self
+            .0
+            .query_row("SELECT body FROM resolved WHERE path=?1", [path], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(raw.map(|s| serde_json::from_str(&s)).transpose()?)
+    }
     pub fn files(&self) -> Result<HashMap<String, File>> {
         let mut s = self.0.prepare("SELECT path,body FROM resolved")?;
         let mut files = HashMap::new();
@@ -322,6 +338,16 @@ impl Engine {
     ) -> Result<()> {
         let current = || self.revision.load(Ordering::Acquire) == generation;
         let s = &mut self.snap;
+        // The UI can add a file while this worker is running. Load its name and type
+        // before publishing, since a bare CID doesn't carry the original filename.
+        for e in lib.items.iter().filter(|e| e.work.token.is_none()) {
+            let path = &e.work.fingerprint;
+            if !s.files.contains_key(path)
+                && let Some(file) = self.db.cached(path)?
+            {
+                s.files.insert(path.clone(), file);
+            }
+        }
         s.errors.clear();
         s.pending.clear();
         s.nodes.clear();
@@ -368,7 +394,12 @@ impl Engine {
         for e in lib
             .items
             .iter()
-            .filter(|e| !e.paused)
+            .filter(|e| !e.paused && e.work.token.is_none())
+            .chain(
+                lib.items
+                    .iter()
+                    .filter(|e| !e.paused && e.work.token.is_some()),
+            )
             .chain(lib.items.iter().filter(|e| e.paused))
         {
             for path in &e.work.paths {

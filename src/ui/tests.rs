@@ -220,6 +220,114 @@ fn manage_fits_empty_content_and_only_offers_to_clear_an_active_account() {
 }
 
 #[test]
+fn local_pin_uses_native_pickers_and_waits_for_confirmation() {
+    let mut rt = app();
+    rt.click("Files");
+    rt.click("pin");
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.field_error.is_some());
+    focus(&mut rt, "choose-file");
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.file_dialog().unwrap().0, FileDialogKind::Open);
+    assert!(!rt.file_dialog_multiple());
+    rt.resolve_file_dialog(None).unwrap();
+    rt.frame(0.);
+    assert!(rt.state.local_pin.is_none());
+    assert!(rt.state.field_error.is_some());
+
+    let cid = "QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn";
+    rt.update(|s, _| s.input = TextEdit::new(cid));
+    rt.click("choose-file");
+    rt.refuse_file_dialog("No picker available");
+    rt.frame(0.);
+    assert!(
+        rt.state
+            .field_error
+            .as_ref()
+            .unwrap()
+            .1
+            .contains("No picker available")
+    );
+    assert!(rt.presented("queue-file").is_none());
+    let path = std::path::PathBuf::from("/tmp/example.png");
+    rt.click("choose-file");
+    rt.resolve_file_dialog(Some(path.clone())).unwrap();
+    rt.frame(0.);
+    assert_eq!(rt.state.local_pin, Some((path, false)));
+    assert!(rt.state.field_error.is_none() && rt.state.notice.is_empty());
+    assert!(rt.state.scan.is_none());
+    assert!(rt.presented("address").is_none());
+    assert_eq!(
+        find(&rt.accessibility_json(), "pin-local").unwrap()["name"],
+        "Pin file"
+    );
+    assert_eq!(focused(&rt).as_deref(), Some("change-pin"));
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.local_pin.is_none());
+    assert_eq!(rt.state.input.text, cid);
+    assert_eq!(focused(&rt).as_deref(), Some("choose-file"));
+    rt.click("choose-folder");
+    assert_eq!(rt.file_dialog().unwrap().0, FileDialogKind::Folder);
+    assert!(!rt.file_dialog_multiple());
+    rt.resolve_file_dialog(Some("/tmp/art".into())).unwrap();
+    rt.frame(0.);
+    assert_eq!(rt.state.local_pin, Some(("/tmp/art".into(), true)));
+    assert_eq!(
+        find(&rt.accessibility_json(), "pin-local").unwrap()["name"],
+        "Pin folder"
+    );
+    key(&mut rt, Key::Escape);
+    assert_eq!(rt.state.panel, Panel::None);
+    assert!(rt.state.local_pin.is_none());
+}
+
+#[test]
+fn local_pin_ignores_stale_picker_answers_and_can_stop_an_import() {
+    let mut rt = app();
+    rt.click("Files");
+    rt.click("pin");
+    rt.click("choose-folder");
+    rt.update(|s, tx| {
+        s.back();
+        s.show(Panel::Pin, tx);
+    });
+    rt.resolve_file_dialog(Some("/tmp/old".into())).unwrap();
+    rt.frame(0.);
+    assert!(rt.state.local_pin.is_none());
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    rt.update(|s, _| {
+        s.local_pin = Some(("a".repeat(240).into(), true));
+        s.scan = Some(stop.clone());
+        s.progress = "Adding folder to IPFS…".into();
+    });
+    rt.set_viewport((720., 580.), 2.);
+    rt.set_system_text_scale(2.);
+    rt.frame(0.);
+    let [_, y, _, h] = rt.presented("pin-disclosure").unwrap().0;
+    let [_, top, _, height] = rt.presented("dialog-scroll").unwrap().0;
+    assert!(y >= top && y + h <= top + height);
+    assert!(rt.presented("pin-local").is_none());
+    assert!(rt.presented("choose-file").is_none());
+    assert!(rt.presented("change-pin").is_none());
+    assert!(
+        rt.overflow_warnings().is_empty(),
+        "{:?}",
+        rt.overflow_warnings()
+    );
+    focus(&mut rt, "stop-pin");
+    key(&mut rt, Key::Enter);
+    assert!(stop.load(std::sync::atomic::Ordering::Acquire));
+    assert!(rt.state.scan.is_none());
+    assert_eq!(focused(&rt).as_deref(), Some("change-pin"));
+    assert!(rt.presented("pin-local").is_some());
+    assert!(
+        rt.overflow_warnings().is_empty(),
+        "{:?}",
+        rt.overflow_warnings()
+    );
+}
+
+#[test]
 fn changing_import_mode_preserves_ids_and_clears_their_validation_error() {
     let mut rt = app();
     rt.update(|s, _| {
