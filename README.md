@@ -39,7 +39,7 @@ Use Command on macOS and Ctrl on Linux for the shortcuts below.
 | Toggle full screen in the detached viewer | Command/Ctrl + F |
 | Restore an expanded view, close a dialog or go back | Escape |
 
-In the detached viewer, Escape exits full screen first. Press it again or use the back arrow to return the artwork to the main window.
+Close the detached window or press Command/Ctrl + W to return the artwork to the main window. Escape exits full screen first, then returns the artwork to the main window.
 
 In **Files**, select **Name** to reverse the sort order. Gallery keeps its own sort order. Click a file once to inspect it, or use the arrow keys and press Return. In **Stats**, use the arrow keys to reach a collection or an underlined count and press Return to open it.
 
@@ -79,7 +79,7 @@ Use **Settings → Open data folder** to find `library.sqlite`, the `inline/` ca
 
 - Account discovery uses the paginated EVM.NOW index, with a fallback to transfer logs and ownership checks. Ethereum calls use the configured mainnet RPC, initially `https://ethereum-rpc.publicnode.com`. Providers may restrict historical queries. Index coverage, contract support, missing transfer events, unavailable hosts and peer availability can affect results. Account lookup supports simple ASCII `.eth` names with onchain address resolution. For NFTs held directly on the ENS .eth registrar, Archivist loads names and artwork from `metadata.ens.domains`.
 - EVM.NOW and your RPC provider receive lookup requests. Metadata and media hosts can see your IP address. IPFS peers may observe requests and retrieve pinned content. Account imports include unsolicited tokens. Treat artwork and links as untrusted.
-- Web downloads use standard ports, validate each redirect and filter non-public socket addresses. Executable art runs in an ephemeral WebKit view on a private loopback origin. Scripts cannot load external resources by default. Allowing HTTPS restarts the current work for that session. Playback settings are separate from discovery and fetching the primary media.
+- Web downloads use standard ports, validate each redirect and filter non-public socket addresses. Executable art runs in an ephemeral WebKit view on a private loopback origin. Animations start isolated. In **Automatic** mode, the first external HTTPS request restarts playback with HTTPS enabled. The status under **Playback** changes from **Isolated** to **Not isolated**. Other sites can then see your IP address. Choose **Playback → Block HTTPS** to keep the animation isolated until you close it. Still images and standalone HTML previews start isolated. Playback settings are separate from discovery and fetching the primary media.
 - Metadata reads are limited to 8 MiB, thumbnails to 16 MiB and web playback to 128 MiB. On macOS, the app can also make previews from local IPFS PNGs up to 160 MiB and 64 megapixels, and MP4s up to 32 MiB. IPFS supports byte-range playback of large media. HTML and companion files are limited to 64 MiB each. Image, audio, video and WebGL support depend on the platform. Pure Wayland uses a separate GTK artwork window.
 
 ## Build and verify

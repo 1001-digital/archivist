@@ -116,6 +116,10 @@ class Fixture(unittest.TestCase):
             store.fault = None
             self.candidate.publish(store)
         self.assertEqual(store.index, self.feed)
+        page = store.files["archivist/index.html"]
+        self.assertNotIn(b"../../assets/", page)
+        self.assertIn(b"data:image/png;base64,", page)
+        self.assertEqual(page.count(b"data:image/svg+xml;base64,"), 2)
         self.assertEqual(store.writes[-1], release.INDEX)
         self.assertTrue(all(self.candidate.prefix + name in store.checked for name in release.PUBLIC_FILES))
         self.assertNotIn(self.candidate.prefix + "private.txt", store.writes)

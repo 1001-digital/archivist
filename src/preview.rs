@@ -126,7 +126,9 @@ pub fn inspect(node: &Node, file: &mut File) -> Result<Option<TextPreview>> {
 pub struct Playback {
     pub viewer: Option<viewer::Viewer>,
     pub error: String,
+    /// Permission for this medium. Animations only use it on demand.
     pub network: bool,
+    pub requested_https: bool,
     pub request: std::sync::Arc<()>,
 }
 

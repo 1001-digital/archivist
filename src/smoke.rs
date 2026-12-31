@@ -188,7 +188,7 @@ fn exercise_window(h: &rune::AppHandle<State>) -> Result<()> {
     );
     eprintln!("expanded {expanded}");
     exercise_expansion(h).context("file preview expansion")?;
-    for network in [true, false] {
+    for network in [false, true] {
         let start = LAST.lock().unwrap().clone();
         h.update(move |s, _| s.play_html(network));
         let next = wait_for(|| {
@@ -253,6 +253,34 @@ fn exercise_window(h: &rune::AppHandle<State>) -> Result<()> {
     );
     ensure!(probe.accept().is_err(), "unexpected cross-origin request");
     eprintln!("HTML from Files {standalone}");
+    // A real WebKit subrequest should switch only this animation to HTTPS.
+    // A local listener is enough to observe the connection without going online.
+    let https = std::net::TcpListener::bind("127.0.0.1:0")?;
+    https.set_nonblocking(true)?;
+    let external = repo.join("external.html");
+    std::fs::write(
+        &external,
+        format!(
+            "<html><script>setTimeout(() => fetch('https://{}/asset').catch(()=>0), 250)</script></html>",
+            https.local_addr()?
+        ),
+    )?;
+    let external = add(&external)?;
+    h.update(move |s, _| {
+        s.goto(Tab::Gallery);
+        s.lib.items[0].work.animation = external;
+        s.open_art(0);
+    });
+    wait_for(|| https.accept().ok()).context("automatic HTTPS playback")?;
+    let (tx, rx) = mpsc::channel();
+    h.update(move |s, _| {
+        let _ = tx.send(s.player.requested_https);
+    });
+    ensure!(
+        rx.recv_timeout(Duration::from_secs(3))?,
+        "missing web access hint"
+    );
+    eprintln!("HTTPS activated on demand");
     h.update(|s, _| s.goto(Tab::Files));
     let before = node.id()?;
     h.close();
@@ -279,7 +307,8 @@ fn wait_for_art(h: &rune::AppHandle<State>, index: usize, still: bool) -> Result
             if s.view_idx == Some(index)
                 && s.still == still
                 && s.player.viewer.is_some()
-                && !s.player.network
+                && !s.player.requested_https
+                && s.player.network == (index == 0 && !still)
             {
                 let _ = tx.send(());
             }

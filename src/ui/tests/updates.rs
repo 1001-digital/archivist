@@ -117,7 +117,7 @@ fn restart_waits_for_work_and_connection_edits_then_requires_a_new_click() {
     });
     viewer.frame(0.);
     assert!(viewer.presented("update-restarting").is_some());
-    assert!(viewer.presented("reattach").is_none());
+    assert!(viewer.presented("detached-titlebar").is_none());
 }
 
 #[test]

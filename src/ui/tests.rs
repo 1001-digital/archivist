@@ -825,6 +825,50 @@ fn settings_and_account_validation_target_the_editor() {
 }
 
 #[test]
+fn animation_access_defaults_and_overrides_follow_the_selected_media() {
+    let mut rt = app();
+    rt.update(|s, _| {
+        s.lib.items[0].work.animation = "interactive".into();
+        s.open_art(0);
+    });
+    rt.frame(0.);
+    assert!(rt.state.player.network);
+    let [x, y, _, h] = rt.presented("access").unwrap().0;
+    let [left, top, _, height] = rt.presented("network-hint").unwrap().0;
+    assert_eq!((left, top), (x, y + h));
+    assert!(top + height <= 820. - STATUS_HEIGHT);
+    let label = |rt: &Runtime<State>| {
+        find(&rt.accessibility_json(), "network-hint").unwrap()["name"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(label(&rt), "Isolated");
+    rt.update(|s, _| s.player.requested_https = true);
+    rt.frame(0.);
+    assert_eq!(label(&rt), "Not isolated · HTTPS requests allowed");
+    rt.click("show-image");
+    assert!(!rt.state.player.network && rt.presented("network-hint").is_none());
+    rt.click("show-animation");
+    assert!(rt.state.player.network);
+    rt.click("access");
+    rt.click("confirm");
+    assert!(!rt.state.player.network);
+    assert_eq!(label(&rt), "Isolated");
+    rt.click("show-image");
+    rt.click("show-animation");
+    assert!(!rt.state.player.network);
+    rt.update(|s, _| {
+        s.open_art(1);
+        assert!(!s.player.network);
+        s.open_art(0);
+    });
+    rt.frame(0.);
+    assert!(rt.state.player.network);
+    assert_eq!(label(&rt), "Isolated");
+}
+
+#[test]
 fn expand_and_restore_preserve_artwork_and_keyboard_navigation() {
     let mut rt = app();
     rt.update(|s, _| {
@@ -909,16 +953,26 @@ fn detached_viewer_follows_the_selected_work_and_system_fullscreen() {
     let mut rt = crate::tests::library_view(db, Library::default(), detached);
     rt.update(|s, _| {
         s.sample();
-        s.pop_idx = Some(0);
-        s.player.network = true;
+        s.lib.items[0].work.animation = "interactive".into();
+        s.pop_idx = Some(1);
         s.open_art(0);
     });
+    rt.set_viewport((820., 864.), 2.);
+    rt.set_chrome_insets(ChromeInsets::new(84., 0., DETACHED_TITLEBAR_HEIGHT));
     rt.frame(0.);
     assert!(rt.state.player.network);
+    assert!(rt.presented("reattach").is_none());
+    let [x, y, w, h] = rt.presented("detached-title").unwrap().0;
+    assert_eq!((x + w / 2., y + h / 2.), (410., 22.));
+    let [_, top, _, height] = rt.presented("detached-media").unwrap().0;
+    assert_eq!(top, DETACHED_TITLEBAR_HEIGHT);
+    assert_eq!(top + height, 864.);
+    assert!(rt.presented("network-hint").is_none());
     rt.update(|s, _| s.open_art(1));
     rt.frame(0.);
     assert_eq!(rt.state.pop_idx, Some(1));
     assert!(rt.state.view_idx.is_none() && !rt.state.player.network);
+    assert!(rt.presented("network-hint").is_none());
     for full in [false, true] {
         rt.set_full_screen(full);
         rt.frame(0.);
@@ -939,7 +993,7 @@ fn detached_viewer_follows_the_selected_work_and_system_fullscreen() {
     assert_eq!(rt.state.pop_idx, Some(1));
     rt.set_full_screen(false);
     rt.frame(0.);
-    rt.click("reattach");
+    rt.update(|s, _| s.reattach());
     assert_eq!(rt.state.view_idx, Some(1));
     assert!(rt.state.pop_idx.is_none());
 }

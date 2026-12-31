@@ -7,6 +7,25 @@ use crate::{
 };
 use std::sync::Arc;
 
+#[test]
+fn tray_art_renders_at_both_display_scales() {
+    let icon = crate::tray_icon().unwrap();
+    assert_eq!(icon.template, cfg!(target_os = "macos"));
+    for source in [
+        &include_bytes!("../assets/tray.svg")[..],
+        &include_bytes!("../assets/tray-linux.svg")[..],
+    ] {
+        for size in [22, 44] {
+            let (w, h, rgba) =
+                rune::svg_rgba_with_options(source, &rune::SvgRasterOptions::new(size)).unwrap();
+            assert_eq!((w, h), (size, size));
+            let alpha = |x, y| rgba[((y * size + x) * 4 + 3) as usize];
+            assert!(alpha(size / 2, size / 8) > 128);
+            assert_eq!(alpha(size / 2, size * 3 / 4), 0);
+        }
+    }
+}
+
 pub(crate) fn library_ui(db: Store, lib: Library) -> rune::Runtime<State> {
     library_view(db, lib, ui::view)
 }

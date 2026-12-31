@@ -22,6 +22,7 @@ use rune_kit_core::{
 };
 
 pub const TITLEBAR_HEIGHT: f32 = 56.;
+pub const DETACHED_TITLEBAR_HEIGHT: f32 = 44.;
 const STATUS_HEIGHT: f32 = 36.;
 
 pub(crate) fn theme() -> KitTheme {
@@ -39,11 +40,11 @@ pub(crate) fn theme() -> KitTheme {
         btn.small.height = 28.;
         btn.small.radius = 6.;
         btn.regular.height = 32.;
-        btn.large.height = 36.;
+        btn.large.height = 44.;
         k.metrics.button = Some(btn);
         k.metrics.field = Some(FieldMetrics {
             height: 32.,
-            large_height: 36.,
+            large_height: 44.,
             padding_x: 10.,
             focus_width: 2.,
             ..FieldMetrics::kit(&k)
@@ -374,6 +375,7 @@ fn field(
                     .disabled(s.importing)
                     .on_press(|s: &mut State, _: &mut Tx| s.import_account())
                     .build(p.k)
+                    .min_w(102.)
                     .press_on_return()
                     .key("browse"),
             );
@@ -997,6 +999,8 @@ pub fn detached(s: &State, cx: &mut Cx<State>) -> El {
     if s.updates.status == crate::updates::Status::Restarting {
         return updates::restarting(p);
     }
+    let bar_height = (p.icon_size() + 12.).max(DETACHED_TITLEBAR_HEIGHT);
+    cx.titlebar_height(bar_height);
     let insets = cx.chrome_insets();
     let full = cx.is_full_screen();
     let mut view = col()
@@ -1012,30 +1016,26 @@ pub fn detached(s: &State, cx: &mut Cx<State>) -> El {
     if full {
         view = view.on_escape(|_: &mut State, tx| tx.set_full_screen(false));
     }
-    let bar_height = (p.icon_size() + 12.).max(44.);
+    // Reserve equal space around the title, even when only one side has window controls.
+    let right = insets.trailing + p.icon_size();
+    let side = insets.leading.max(right);
     let bar = row()
+        .key("detached-titlebar")
         .w_full()
         .h(bar_height)
-        .pl(insets.leading + 12.)
+        .pl(side + 12.)
         .pr(insets.trailing + 12.)
         .window_drag()
         .center_y()
-        .gap(8.)
-        .child(glyph(
-            s,
-            p,
-            "chevron-left",
-            "reattach",
-            "Return artwork to main window",
-            |s, _| s.reattach(),
-        ))
         .child(
             p.label(&e.work.title, 14., 500., p.fg)
+                .key("detached-title")
                 .align(Align::Center)
                 .truncate()
                 .grow(1.)
                 .min_w(0.),
         )
+        .child(el().w(side - right))
         .child(glyph(
             s,
             p,
@@ -1048,13 +1048,9 @@ pub fn detached(s: &State, cx: &mut Cx<State>) -> El {
             },
             move |_, tx| tx.set_full_screen(!full),
         ));
-    view.child(bar).child(media(
-        s,
-        p,
-        &e.work,
-        width,
-        (height - insets.top - bar_height).max(1.),
-    ))
+    let available = (height - insets.top - bar_height).max(1.);
+    view.child(bar)
+        .child(media(s, p, &e.work, width, available).key("detached-media"))
 }
 fn activity(s: &State, p: Style, width: f32) -> (El, String) {
     let pad = pane_pad(width);
@@ -1254,6 +1250,10 @@ fn activity(s: &State, p: Style, width: f32) -> (El, String) {
     )
 }
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    #[cfg(feature = "snapshots")]
+    if s.headless && s.pop_idx.is_some() {
+        return detached(s, cx);
+    }
     s.updates.on_view(&s.h);
     let k = kit(s, cx);
     let p = Style::new(&k);

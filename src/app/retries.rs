@@ -171,8 +171,7 @@ impl State {
         self.save();
         self.load_thumbs();
         if let Some(i) = play.filter(|&i| i < self.lib.items.len()) {
-            self.still = false;
-            self.play(i);
+            self.start_artwork(i);
         }
     }
 }

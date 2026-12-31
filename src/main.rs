@@ -57,27 +57,26 @@ fn tray_items(available: bool) -> Vec<TrayItem> {
     ]);
     items
 }
+fn tray_icon() -> Result<TrayIcon, rune::ImageError> {
+    #[cfg(target_os = "macos")]
+    let art = include_bytes!("../assets/tray.svg");
+    #[cfg(not(target_os = "macos"))]
+    let art = include_bytes!("../assets/tray-linux.svg");
+    let render = |size| rune::svg_rgba_with_options(art, &rune::SvgRasterOptions::new(size));
+    let (w, h, retina) = render(44)?;
+    let (w1, h1, standard) = render(22)?;
+    Ok(TrayIcon::rgba(w, h, retina)
+        .with_rgba(w1, h1, standard)
+        .template(cfg!(target_os = "macos")))
+}
+
 fn tray(h: rune::AppHandle<State>) -> Option<Tray> {
-    let mut pixels = vec![];
-    for y in -22i32..22 {
-        for x in -22i32..22 {
-            let r = x * x + y * y;
-            pixels.extend([
-                125,
-                175,
-                155,
-                if r < 40 || (200..330).contains(&r) {
-                    255
-                } else {
-                    0
-                },
-            ]);
-        }
-    }
     let spec = TraySpec::new(
         "art.1001.archivist",
         "Archivist",
-        TrayIcon::rgba(44, 44, pixels).template(true),
+        tray_icon()
+            .map_err(|e| eprintln!("Tray icon: {e:?}"))
+            .ok()?,
     )
     .tooltip("Archivist")
     .menu(tray_items(false));
@@ -369,8 +368,25 @@ fn main() -> anyhow::Result<()> {
                 ("media", |s| {
                     s.sample();
                     s.lib.items[0].work.animation = "interactive".into();
-                    s.still = true;
-                    s.view_idx = Some(0);
+                    s.open_art(0);
+                    s.toggle_media();
+                }),
+                ("animation", |s| {
+                    s.sample();
+                    s.lib.items[0].work.animation = "interactive".into();
+                    s.open_art(0);
+                }),
+                ("animation-online", |s| {
+                    s.sample();
+                    s.lib.items[0].work.animation = "interactive".into();
+                    s.open_art(0);
+                    s.player.requested_https = true;
+                }),
+                ("detached", |s| {
+                    s.sample();
+                    s.lib.items[0].work.animation = "interactive".into();
+                    s.open_art(0);
+                    s.pop_idx = s.view_idx.take();
                 }),
                 ("refresh", |s| {
                     s.sample();

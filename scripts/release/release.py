@@ -31,6 +31,17 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def download_page():
+    """Keep the published page self-contained, using the same artwork as the app."""
+    html = (HERE / "index.html").read_text(encoding="utf-8")
+    for name in ("mark.svg", "wordmark.svg", "archivist-32.png"):
+        path = HERE.parents[1] / "assets" / name
+        mime = "image/png" if path.suffix == ".png" else "image/svg+xml"
+        data = base64.b64encode(path.read_bytes()).decode("ascii")
+        html = html.replace(f"../../assets/{name}", f"data:{mime};base64,{data}")
+    return html
+
+
 def stable(version):
     part = r"(?:0|[1-9][0-9]{0,9})"
     require(re.fullmatch(rf"{part}\.{part}\.{part}", version), "Expected a stable version")
@@ -165,9 +176,11 @@ class Release:
             store.put(key, path, immutable=True)
             verify_download(self.origin, key, path)
         # This page always follows the feed and never embeds the candidate version.
-        page = HERE / "index.html"
-        store.put("archivist/index.html", page)
-        verify_download(self.origin, "archivist/index.html", page)
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / "index.html"
+            page.write_text(download_page(), encoding="utf-8")
+            store.put("archivist/index.html", page)
+            verify_download(self.origin, "archivist/index.html", page)
         store.put(INDEX, self.directory / "latest.json", etag=etag)
 
 

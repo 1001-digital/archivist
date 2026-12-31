@@ -90,6 +90,8 @@ pub struct State {
     pub updates: crate::updates::Updates,
     pub exports: usize,
     pub still: bool,
+    // Keep the animation and its poster's permissions separate while switching media.
+    other_media_network: bool,
     pub importing: bool,
     recovered: HashSet<String>,
     pub recovering: bool,
@@ -180,6 +182,7 @@ impl State {
             field_error: None,
             sort_menu: Default::default(),
             still: false,
+            other_media_network: false,
             importing: false,
             recovered: HashSet::new(),
             recovering: false,
@@ -408,9 +411,14 @@ impl State {
             "clock",
             "hard-drive"
         );
+        // The SVG's inset shadows require filters outside Rune's SVG subset.
         self.icons.insert(
             "mark",
-            cache.svg(&include_bytes!("../assets/mark.svg")[..], 144., 2.),
+            cache.load(&include_bytes!("../assets/mark.png")[..]),
+        );
+        self.icons.insert(
+            "wordmark",
+            cache.svg(&include_bytes!("../assets/wordmark.svg")[..], 243., 2.),
         );
         self.cache = Some(cache);
         self.decode();
@@ -1056,8 +1064,12 @@ impl State {
         } else {
             self.view_idx = Some(i);
         }
+        self.start_artwork(i)
+    }
+    fn start_artwork(&mut self, i: usize) {
         self.still = false;
-        self.player.network = false;
+        self.other_media_network = false;
+        self.player.network = !self.lib.items[i].work.animation.is_empty();
         self.play(i)
     }
     // Resizing the existing player keeps the live WebKit session and its permissions intact.
@@ -1092,6 +1104,7 @@ impl State {
             self.pop_idx = Some(i);
             let handle = self.h.open_shared_window(
                 SharedWindowSpec::new("player", "Artwork", (820., 864.), crate::ui::detached)
+                    .titlebar(rune::Titlebar::new(crate::ui::DETACHED_TITLEBAR_HEIGHT))
                     .on_key(|s, e, tx| match e.key {
                         rune::Key::Command('f') => {
                             tx.toggle_full_screen();
@@ -1131,6 +1144,7 @@ impl State {
     pub fn toggle_media(&mut self) {
         if let Some(i) = self.view_idx {
             self.still = !self.still;
+            std::mem::swap(&mut self.player.network, &mut self.other_media_network);
             self.play(i)
         }
     }
@@ -1157,6 +1171,14 @@ impl State {
             self.player.network,
         )
     }
+    pub fn playing_animation(&self) -> bool {
+        !self.still
+            && self
+                .view_idx
+                .or(self.pop_idx)
+                .and_then(|i| self.lib.items.get(i))
+                .is_some_and(|e| !e.work.animation.is_empty())
+    }
     pub fn play_html(&mut self, online: bool) {
         let Some(file) = self.file.as_ref().filter(|f| f.html()) else {
             return;
@@ -1182,6 +1204,7 @@ impl State {
         self.load_player(file.cid.clone(), self.file_path.clone(), true, online);
     }
     fn load_player(&mut self, cid: String, path: String, file: bool, network: bool) {
+        let automatic = network && !file && self.playing_animation();
         let node = self.file_node(&cid);
         let playback = Playback {
             network,
@@ -1210,6 +1233,7 @@ impl State {
             return;
         };
         let request = player.request.clone();
+        let notify = automatic.then(|| self.on_animation_request(request.clone()));
         let root = self.root.clone();
         let h = self.h.clone();
         thread::spawn(move || {
@@ -1226,12 +1250,31 @@ impl State {
                 if !Arc::ptr_eq(&request, &player.request) {
                     return;
                 }
-                match result.and_then(Viewer::new) {
+                match result.and_then(|doc| Viewer::new(Arc::new(doc), notify)) {
                     Ok(v) => player.viewer = Some(v),
                     Err(e) => player.error = e.to_string(),
                 }
             })
         });
+    }
+    fn on_animation_request(&self, request: Arc<()>) -> crate::viewer::OnExternalRequest {
+        let handle = self.h.clone();
+        Box::new(move |doc| {
+            handle.update(move |s, _| {
+                // A late report must not affect a different work or a new access choice.
+                let player = &mut s.player;
+                if !Arc::ptr_eq(&request, &player.request) || !player.network {
+                    return;
+                }
+                match Viewer::new(doc, None) {
+                    Ok(viewer) => {
+                        player.requested_https = true;
+                        player.viewer = Some(viewer);
+                    }
+                    Err(e) => player.error = e.to_string(),
+                }
+            });
+        })
     }
     pub fn gallery(&self) -> Vec<(usize, &Entry)> {
         let mut seen = HashSet::new();

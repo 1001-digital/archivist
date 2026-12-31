@@ -59,10 +59,12 @@ Darwin)
   notices "$dst/Resources"
   set="$work/Archivist.iconset"
   mkdir -p "$set"
-  sips -s format png assets/archivist.svg --out "$work/icon.png" >/dev/null
+  # Use the wider, unshaded arch at small point sizes, including Retina.
   for size in 16 32 128 256 512;do
-    sips -Z "$size" "$work/icon.png" --out "$set/icon_${size}x$size.png" >/dev/null
-    sips -Z "$((size*2))" "$work/icon.png" --out "$set/icon_${size}x$size@2x.png" >/dev/null
+    src=assets/archivist-1024.png
+    if [ "$size" -le 32 ]; then src=assets/archivist-compact.png; fi
+    sips -Z "$size" "$src" --out "$set/icon_${size}x$size.png" >/dev/null
+    sips -Z "$((size*2))" "$src" --out "$set/icon_${size}x$size@2x.png" >/dev/null
   done
   iconutil -c icns "$set" -o "$dst/Resources/Archivist.icns"
   if [ "$official" = 1 ]; then

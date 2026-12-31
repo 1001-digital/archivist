@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn account_form(s: &State, p: Style, key: &str) -> El {
     col()
         .w_full()
-        .gap(12.)
+        .gap(10.)
         .child(field(
             s,
             p,
@@ -15,7 +15,7 @@ pub(super) fn account_form(s: &State, p: Style, key: &str) -> El {
         ))
         .child(
             p.label(
-                "Read-only   ·   Archivist pins IPFS files on this computer",
+                "No wallet connection needed. Archivist saves IPFS artwork locally.",
                 13.,
                 400.,
                 p.muted,
@@ -28,22 +28,30 @@ pub(super) fn account_form(s: &State, p: Style, key: &str) -> El {
 fn welcome(s: &State, p: Style) -> El {
     let large = p.k.text_scale() > 1.3;
     let hero = col()
-        .w(if large { 620. } else { 504. })
+        .w(if large { 620. } else { 488. })
         .center()
         .child(s.icons.get("mark").map_or_else(el, |image| {
-            el().size(128., if large { 62. } else { 96. })
+            el().size(128., if large { 64. } else { 128. })
                 .pixels_fit(image.pixels(), SurfaceFit::Fit)
         }))
-        .child(el().h(if large { 8. } else { 20. }))
-        .child(p.label("Archivist", 32., 600., p.fg))
-        .child(el().h(9.))
-        .child(p.label(
-            "Browse the art in any Ethereum account.",
-            16.,
-            400.,
-            p.muted,
+        .child(el().h(if large { 8. } else { 18. }))
+        .child(s.icons.get("wordmark").map_or_else(
+            || p.label("Archivist", 32., 600., p.fg),
+            |wordmark| {
+                el().size(243., 48.)
+                    .role("img")
+                    .label("Archivist")
+                    .pixels_fit(wordmark.pixels(), SurfaceFit::Fit)
+                    .pixels_tint(if p.k.dark {
+                        p.fg
+                    } else {
+                        Color::srgb(0x181a30)
+                    })
+            },
         ))
-        .child(el().h(if large { 16. } else { 30. }));
+        .child(el().h(if large { 12. } else { 20. }))
+        .child(p.label("Browse art from any Ethereum account.", 16., 400., p.muted))
+        .child(el().h(if large { 16. } else { 38. }));
     let hero = hero.child(account_form(s, p, "owner"));
     col()
         .grow(1.)

@@ -98,7 +98,7 @@ impl State {
         if let Some(i) = waiting
             && i < self.lib.items.len()
         {
-            self.play(i)
+            self.start_artwork(i)
         }
     }
 
