@@ -3,26 +3,26 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Archivist — Ethereum art, on your desktop.</title>
-  <meta name="description" content="Browse any Ethereum account without connecting a wallet. Save IPFS artwork locally on macOS and Linux.">
+  <title>Archivist — Preserve your digital art.</title>
+  <meta name="description" content="Run your own IPFS node on macOS or Linux. Keep a copy of the files behind your Ethereum art.">
   <meta name="theme-color" content="#fdfcfa">
   <link rel="canonical" href="https://archivist.1001.digital/">
   <meta property="og:type" content="website">
   <meta property="og:locale" content="en_US">
   <meta property="og:site_name" content="Archivist">
   <meta property="og:url" content="https://archivist.1001.digital/">
-  <meta property="og:title" content="Archivist — Ethereum art, on your desktop.">
-  <meta property="og:description" content="Browse any Ethereum account without connecting a wallet. Save IPFS artwork locally on macOS and Linux.">
+  <meta property="og:title" content="Archivist — Preserve your digital art.">
+  <meta property="og:description" content="Run your own IPFS node on macOS or Linux. Keep a copy of the files behind your Ethereum art.">
   <meta property="og:image" content="https://archivist.1001.digital/og.png">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Archivist — Ethereum art, on your desktop. The Collections view shows six artworks.">
+  <meta property="og:image:alt" content="Archivist — Preserve your digital art. The Collections view shows six artworks.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Archivist — Ethereum art, on your desktop.">
-  <meta name="twitter:description" content="Browse any Ethereum account without connecting a wallet. Save IPFS artwork locally on macOS and Linux.">
+  <meta name="twitter:title" content="Archivist — Preserve your digital art.">
+  <meta name="twitter:description" content="Run your own IPFS node on macOS or Linux. Keep a copy of the files behind your Ethereum art.">
   <meta name="twitter:image" content="https://archivist.1001.digital/og.png">
-  <meta name="twitter:image:alt" content="Archivist — Ethereum art, on your desktop. The Collections view shows six artworks.">
+  <meta name="twitter:image:alt" content="Archivist — Preserve your digital art. The Collections view shows six artworks.">
   <link rel="icon" type="image/png" href="icon.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   <link rel="preload" href="fonts/newsreader-latin-standard-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -31,7 +31,9 @@
   <link rel="stylesheet" href="site.css">
   <link rel="stylesheet" href="preview.css">
   <link rel="stylesheet" href="features.css">
+  <link rel="stylesheet" href="stats.css">
   <script src="downloads.js" defer></script>
+  <script src="stats.js" defer></script>
 </head>
 <body>
   <main>
@@ -55,8 +57,8 @@
         </nav>
       </header>
       <div class="intro">
-        <h1 id="headline">Ethereum art,<span> </span><em>on your desktop.</em></h1>
-        <p>Browse any account without connecting a wallet. <br>Save IPFS artwork locally on macOS and Linux.</p>
+        <h1 id="headline">Preserve your<span> </span><em>digital art.</em></h1>
+        <p>Run your own IPFS node on macOS or Linux. <br>Keep a copy of the files behind your Ethereum art.</p>
         <div class="actions">
           <a class="cta" href="#install">
             <span id="primary-label">Get the desktop app</span>
@@ -73,7 +75,7 @@
               <img src="assets/d5222298287e106c.svg" alt="">
             </picture>
             <ul class="preview-tabs">
-              <li>Collections</li>
+              <li class="active">Collections</li>
               <li>Gallery</li>
               <li>Files</li>
               <li>Activity</li>
@@ -152,7 +154,7 @@
       <article class="feature">
         <div class="feature-copy">
           <h2>Start with <em>an address.</em></h2>
-          <p>Paste an Ethereum address or enter an ENS name. Collections appear as Archivist finds them. Open a work to see its details or view it full screen.</p>
+          <p>Enter an Ethereum address or ENS name. Explore the art in any public collection without connecting a wallet or signing a message.</p>
         </div>
         <div class="feature-demo" role="img" aria-label="Archivist showing the ENS name visualizevalue.eth over Opepen #5432. No wallet connection is needed.">
           <div class="feature-scene lookup-scene">
@@ -171,7 +173,7 @@
       <article class="feature feature-storage">
         <div class="feature-copy">
           <h2>Keep a <em>local copy.</em></h2>
-          <p>Archivist pins artwork from IPFS on your computer. Even if a piece changes hands, the copy you saved stays in your archive.</p>
+          <p>Archivist automatically pins available IPFS files to your node. If a gallery goes offline, you still have a copy on your computer.</p>
         </div>
         <div class="feature-demo" role="img" aria-label="Opepen #7775 with the file sprint-10.svg marked as pinned from IPFS.">
           <div class="feature-scene storage-scene">
@@ -213,6 +215,120 @@
             </div>
           </div>
         </div>
+      </article>
+      <article id="stats" class="feature">
+        <div class="feature-copy">
+          <h2>See where <em>your art lives.</em></h2>
+          <p>Stats breaks down each collection by source. Find works that depend on a website and retry failed metadata requests.</p>
+        </div>
+        <div class="stats-window preview-slot">
+          <div class="app-preview stats-preview" aria-hidden="true">
+            <div class="preview-toolbar">
+              <picture class="preview-lights">
+                <source media="(max-width: 699px)" srcset="assets/2b99f738155955f1.svg">
+                <img src="assets/d5222298287e106c.svg" alt="">
+              </picture>
+              <ul class="preview-tabs">
+                <li>Collections</li>
+                <li>Gallery</li>
+                <li>Files</li>
+                <li>Activity</li>
+                <li class="active">Stats</li>
+              </ul>
+              <div class="preview-tools">
+                <picture><img src="assets/c06a025a297bda38.svg" alt=""></picture>
+                <picture><img src="assets/e6d148affa8872de.svg" alt=""></picture>
+                <picture><img src="assets/ffa2aeb88c9d7ed6.svg" alt=""></picture>
+              </div>
+            </div>
+            <div class="preview-account">
+              All accounts
+              <picture><img src="assets/3a30e31c273d34cc.svg" alt=""></picture>
+            </div>
+            <div class="stats-body">
+              <dl class="stats-summary">
+                <div><dt>Artworks</dt><dd>6</dd></div>
+                <div><dt>Collections</dt><dd>6</dd></div>
+                <div><dt>Pending</dt><dd>0</dd></div>
+                <div><dt>Broken</dt><dd>3</dd></div>
+              </dl>
+              <div class="stats-media">
+                <strong>Primary media</strong>
+                <dl>
+                  <div><dt>IPFS</dt><dd>1</dd></div>
+                  <div><dt>Onchain</dt><dd>1</dd></div>
+                  <div><dt>Arweave</dt><dd>1</dd></div>
+                  <div class="stats-empty"><dt>Web</dt><dd>0</dd></div>
+                </dl>
+              </div>
+              <div class="stats-reasons">
+                <div class="stats-intro">
+                  <div>
+                    <strong>Broken by reason</strong>
+                    <small>Based on saved metadata. Live links haven’t been checked.</small>
+                  </div>
+                  <span class="stats-retry"><img src="assets/f0a341448292767a.svg" alt="">Retry all broken (3)</span>
+                </div>
+                <div class="stats-reason">
+                  Metadata has no image or animation field.
+                  <b>2</b><span class="stats-retry">Retry</span>
+                </div>
+                <div class="stats-reason">
+                  Web metadata returned HTTP 404.
+                  <b>1</b><span class="stats-retry">Retry</span>
+                </div>
+              </div>
+              <table class="stats-table">
+                <thead>
+                  <tr>
+                    <th>Collection</th><th>IPFS</th><th>Onchain</th><th>Arweave</th>
+                    <th>Web</th><th>Pending</th><th>Broken</th><th>Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th>Art Blocks<code>0x059edd…87ac3a</code></th>
+                    <td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td><b>1</b></td><td><b>1</b></td>
+                  </tr>
+                  <tr>
+                    <th>Checks<code>0x036721…8a48b1</code></th>
+                    <td>–</td><td><b>1</b></td><td>–</td><td>–</td><td>–</td><td>–</td><td><b>1</b></td>
+                  </tr>
+                  <tr>
+                    <th>Consensus Met<code>0x53787d…371222</code></th>
+                    <td>–</td><td>–</td><td><b>1</b></td><td>–</td><td>–</td><td>–</td><td><b>1</b></td>
+                  </tr>
+                  <tr>
+                    <th>Rubik’s Check<code>0x9ac0db…090ac0</code></th>
+                    <td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td><b>1</b></td><td><b>1</b></td>
+                  </tr>
+                  <tr>
+                    <th>Opepen<code>0x6339e5…43e114</code></th>
+                    <td><b>1</b></td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td><b>1</b></td>
+                  </tr>
+                  <tr>
+                    <th>The Garden<code>0xd28de3…072066</code></th>
+                    <td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td><b>1</b></td><td><b>1</b></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="preview-status">
+              <span>Online</span>
+              <span>6 collections    ·    6 artworks</span>
+            </div>
+          </div>
+          <button type="button" aria-haspopup="dialog" aria-controls="stats-dialog" hidden>Enlarge Stats overview</button>
+        </div>
+        <dialog id="stats-dialog" aria-label="Stats overview">
+          <div class="stats-caption">
+            <span>Stats overview <small>Scroll sideways to explore</small></span>
+            <button type="button" autofocus>Close</button>
+          </div>
+          <div class="stats-scroll" tabindex="0" role="region" aria-label="Sample collection statistics">
+            <div class="preview-slot"></div>
+          </div>
+        </dialog>
       </article>
     </section>
 
@@ -267,20 +383,20 @@
       <h2 id="faq-title">Common <em>questions</em></h2>
       <dl>
         <div>
-          <dt>Do I need to connect a wallet?</dt>
-          <dd>No. Enter an Ethereum address or an ENS name to browse public holdings. You never need to sign a message.</dd>
+          <dt>Do I need to set up IPFS?</dt>
+          <dd>No. Archivist starts a node for you. While it’s online, your node can share the files you pin, helping others access the art.</dd>
         </div>
         <div>
-          <dt>Which artworks can I browse?</dt>
-          <dd>Archivist looks for ERC-721 and ERC-1155 tokens on Ethereum mainnet. Some artwork may be missing if the index is incomplete or the media is unavailable.</dd>
+          <dt>Which artworks can I preserve?</dt>
+          <dd>Archivist finds ERC-721 and ERC-1155 tokens on Ethereum. It saves available IPFS files locally. Art hosted on the web or Arweave still relies on those services.</dd>
         </div>
         <div>
-          <dt>What gets saved on my computer?</dt>
-          <dd>Archivist pins available IPFS files to your computer. Other works may still need a network connection. IPFS is public, so peers can request the files you pin.</dd>
+          <dt>Are my pins private?</dt>
+          <dd>No. IPFS is public. Anyone with a file’s content ID can request it from your node while it’s online. Only pin files you’re willing to share.</dd>
         </div>
         <div>
-          <dt>Where can I run Archivist?</dt>
-          <dd>Archivist supports macOS on Intel and Apple silicon, and Linux on x86-64 and ARM64.</dd>
+          <dt>How do I know what’s saved?</dt>
+          <dd>Check Activity for pin progress and Files for local copies. Stats counts artworks by source. A single artwork can have several files.</dd>
         </div>
       </dl>
     </section>
@@ -291,7 +407,7 @@
       <source media="(max-width: 699px)" srcset="assets/398c8dedb5bfe33a.svg">
       <img src="assets/770255a4f14f1911.svg" alt="">
     </picture>
-    <h2>Art on <em>your desktop.</em></h2>
+    <h2>Keep your <em>art close.</em></h2>
     <a class="cta" href="#install">Download Archivist <img src="assets/629da55c0a2de6e0.svg" alt=""></a>
     <p>For macOS and Linux</p>
   </footer>

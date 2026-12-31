@@ -38,9 +38,13 @@
 }
 
 /* The illustrated app interface scales as one unit inside the artwork. */
-.feature-demo {
+.feature-demo,
+.stats-window {
   container-type: inline-size;
   width: 51.666667%;
+}
+
+.feature-demo {
   aspect-ratio: 620 / 440;
   overflow: hidden;
   border-radius: 2.58065% / 3.63636%;
@@ -201,6 +205,75 @@
   font-weight: 400;
 }
 
+.stats-window {
+  position: relative;
+  text-align: center;
+  margin: 0;
+}
+
+#stats button {
+  font: 500 16px/24px Inter, sans-serif;
+  letter-spacing: -.23px;
+  color: var(--purple);
+  border: none;
+  padding: 10px 0;
+  background: transparent;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+#stats button:focus-visible { outline: 3px solid currentColor; outline-offset: 3px }
+#stats button:hover { color: var(--ink) }
+.stats-window button { margin-top: 16px }
+.stats-window button::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 60px;
+  cursor: zoom-in;
+}
+
+#stats-dialog {
+  width: min(1120px, 100% - 24px);
+  max-width: none;
+  max-height: calc(100% - 24px);
+  padding: 0;
+  border: none;
+  border-radius: 16px;
+  background: #fafafa;
+  color: var(--ink);
+}
+
+#stats-dialog[open] { display: flex; flex-direction: column }
+#stats-dialog::backdrop { background: #15172db3 }
+html:has(#stats-dialog[open]) { overflow: hidden }
+.stats-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 20px;
+  font-weight: 500;
+  border-bottom: 1px solid #e5e5e5;
+}
+
+.stats-caption small { display: none }
+.stats-scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.stats-scroll:focus-visible { outline: 3px solid var(--purple); outline-offset: -3px }
+.stats-scroll .preview-slot { width: 100%; min-width: 1024px; margin: 0 }
+.stats-scroll .app-preview { border-radius: 0; box-shadow: none; overflow: clip }
+
+@media (max-width: 1047px) {
+  .stats-caption small {
+    display: block;
+    color: var(--quiet);
+    font-weight: 400;
+  }
+}
+
 @media (max-width: 699px) {
   .features {
     max-width: 620px;
@@ -214,6 +287,7 @@
   }
 
   .feature-copy,
+  .stats-window,
   .feature-demo {
     width: 100%;
     margin-inline: 0;

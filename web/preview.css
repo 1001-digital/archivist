@@ -81,13 +81,13 @@
   place-items: center;
 }
 
-.preview-tabs li:first-child {
+.preview-tabs .active {
   position: relative;
   color: #454a75;
   font-weight: 600;
 }
 
-.preview-tabs li:first-child::after {
+.preview-tabs .active::after {
   content: "";
   position: absolute;
   bottom: 0;
