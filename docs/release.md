@@ -27,6 +27,8 @@ Use **Actions → Release Archivist → Run workflow** to test a version without
 
 For macOS, use a password-protected Developer ID Application certificate with its private key in a PKCS#12 file and an App Store Connect team API private key. On a trusted Mac with Xcode and an authenticated GitHub CLI, the [configuration helper](../scripts/release/configure-macos.sh) checks the repository and environment, prompts for the password, validates the identity and team key, and sets the macOS inputs including the repository team ID.
 
+The helper also checks compatibility with the signing runner's `security import` command in memory. Some OpenSSL exports pass certificate validation but fail this check. Re-export the same identity from Keychain Access or use macOS `/usr/bin/openssl pkcs12 -export` with the certificate, private key and Apple intermediate. Keep the export password out of command arguments and shell history.
+
 ```sh
 scripts/release/configure-macos.sh /secure/DeveloperID.p12 /secure/AuthKey_KEYID.p8 ISSUER_UUID
 ```

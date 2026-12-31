@@ -38,6 +38,20 @@ guard let policy = SecPolicyCreateWithProperties(kSecPolicyAppleCodeSigning, nil
       name.range(of: #"^Developer ID Application: .+ \([A-Z0-9]{10}\)$"#, options: .regularExpression) != nil else {
     fail("Expected a valid, trusted Developer ID Application certificate.")
 }
+// The signing runner's security import can reject a PKCS#12 that the newer
+// SecPKCS12Import accepts. Exercise its decoder without a destination keychain.
+let passphrase = password as CFString
+var format = SecExternalFormat.formatPKCS12
+var parameters = SecItemImportExportKeyParameters()
+parameters.passphrase = Unmanaged.passUnretained(passphrase)
+var decoded: CFArray?
+let status = withExtendedLifetime(passphrase) {
+    SecItemImport(data as CFData, nil, &format, nil, [], &parameters, nil, &decoded)
+}
+guard status == errSecSuccess else {
+    fail("The signing runner cannot import this PKCS#12. Export the same identity from Keychain Access and try again.")
+}
+
 // codesign accepts the public certificate fingerprint as an unambiguous identity.
 let fingerprint = Insecure.SHA1.hash(data: SecCertificateCopyData(cert) as Data)
 print(fingerprint.map { String(format: "%02X", $0) }.joined(), name.dropLast().suffix(10))
