@@ -48,7 +48,9 @@ dependencies = [
  "raw-window-handle",
  "rune",
  "rune-kit-core",
+ "rune-update",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha3",
@@ -352,7 +354,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bdde6c5e6e982dc2c4808450ab3c79af70c3d7cfb7b8b4619e8a4399297882d7"
 dependencies = [
  "data-encoding",
- "syn 3.0.12",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1279,6 +1281,11 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=79f486732d8f0e331b8d553b360a0a2c7720dbeb#79f486732d8f0e331b8d553b360a0a2c7720dbeb"
 
 [[package]]
+name = "rune-base64"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=79f486732d8f0e331b8d553b360a0a2c7720dbeb#79f486732d8f0e331b8d553b360a0a2c7720dbeb"
+
+[[package]]
 name = "rune-codecs"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=79f486732d8f0e331b8d553b360a0a2c7720dbeb#79f486732d8f0e331b8d553b360a0a2c7720dbeb"
@@ -1700,6 +1707,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-sha"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=79f486732d8f0e331b8d553b360a0a2c7720dbeb#79f486732d8f0e331b8d553b360a0a2c7720dbeb"
+
+[[package]]
 name = "rune-shape"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=79f486732d8f0e331b8d553b360a0a2c7720dbeb#79f486732d8f0e331b8d553b360a0a2c7720dbeb"
@@ -1861,6 +1873,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-update"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=79f486732d8f0e331b8d553b360a0a2c7720dbeb#79f486732d8f0e331b8d553b360a0a2c7720dbeb"
+dependencies = [
+ "libc",
+ "rune-base64",
+ "rune-core",
+ "rune-json",
+ "rune-objc",
+ "rune-rand",
+ "rune-sha",
+ "rune-unicode",
+ "rune-win32",
+ "rune-zstd",
+]
+
+[[package]]
 name = "rune-vector"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=79f486732d8f0e331b8d553b360a0a2c7720dbeb#79f486732d8f0e331b8d553b360a0a2c7720dbeb"
@@ -1956,6 +1985,11 @@ source = "git+https://github.com/anomalyco/rune?rev=79f486732d8f0e331b8d553b360a
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "rune-zstd"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=79f486732d8f0e331b8d553b360a0a2c7720dbeb#79f486732d8f0e331b8d553b360a0a2c7720dbeb"
 
 [[package]]
 name = "rusqlite"

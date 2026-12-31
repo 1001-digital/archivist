@@ -12,6 +12,7 @@ mod smoke;
 mod tests;
 mod thumbnail;
 mod ui;
+mod updates;
 mod viewer;
 use app::{Panel, State, Tab};
 use rune::{
@@ -20,6 +21,9 @@ use rune::{
 };
 use std::path::PathBuf;
 fn key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.updates.status == updates::Status::Restarting {
+        return true;
+    }
     match e.key {
         Key::Command('q') => tx.quit(),
         Key::Command('w') => tx.close_window(),
@@ -38,6 +42,20 @@ fn key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         _ => return false,
     }
     true
+}
+fn tray_items(available: bool) -> Vec<TrayItem> {
+    let mut items = vec![
+        TrayItem::action("open", "Open Archivist"),
+        TrayItem::action("jobs", "Activity"),
+    ];
+    if available {
+        items.push(TrayItem::action("updates", "Update available…"));
+    }
+    items.extend([
+        TrayItem::Separator,
+        TrayItem::action("quit", "Quit Archivist"),
+    ]);
+    items
 }
 fn tray(h: rune::AppHandle<State>) -> Option<Tray> {
     let mut pixels = vec![];
@@ -62,20 +80,26 @@ fn tray(h: rune::AppHandle<State>) -> Option<Tray> {
         TrayIcon::rgba(44, 44, pixels).template(true),
     )
     .tooltip("Archivist")
-    .menu(vec![
-        TrayItem::action("open", "Open Archivist"),
-        TrayItem::action("jobs", "Activity"),
-        TrayItem::Separator,
-        TrayItem::action("quit", "Quit Archivist"),
-    ]);
+    .menu(tray_items(false));
     Tray::new(spec, move |e| match e {
         TrayEvent::Activate { token: Some(t) } => h.activate(t),
         TrayEvent::Activate { token: None } => h.open(),
-        TrayEvent::Menu(k) if k == "quit" => h.quit(),
-        TrayEvent::Menu(k) => {
-            if k == "jobs" {
-                h.update(|s, _| s.goto(Tab::Activity))
+        TrayEvent::Menu(k) if k == "quit" => h.update(|s, tx| {
+            if s.updates.status != updates::Status::Restarting {
+                tx.quit()
             }
+        }),
+        TrayEvent::Menu(k) => {
+            h.update(move |s, tx| {
+                if s.updates.status != updates::Status::Restarting && s.panel == Panel::None {
+                    if k == "jobs" {
+                        s.goto(Tab::Activity);
+                    } else if k == "updates" {
+                        s.updates.set_later(false);
+                        s.show(Panel::Settings, tx);
+                    }
+                }
+            });
             h.open()
         }
         _ => {}
@@ -83,7 +107,23 @@ fn tray(h: rune::AppHandle<State>) -> Option<Tray> {
     .map_err(|e| eprintln!("Tray: {e:?}"))
     .ok()
 }
+fn profile_dir() -> PathBuf {
+    std::env::var_os("ARCHIVIST_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            directories::ProjectDirs::from("art", "1001", "Archivist")
+                .unwrap()
+                .data_local_dir()
+                .to_owned()
+        })
+}
 fn main() -> anyhow::Result<()> {
+    let upgrading = std::env::var_os("RUNE_UPDATE_READY_FD").is_some();
+    // SAFETY: scrub the inherited handoff descriptors before spawning any threads.
+    unsafe { rune::handoff::enter_main(None) };
+    if updates::handle_command()? {
+        return Ok(());
+    }
     #[cfg(target_os = "linux")]
     {
         if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--pin-picker")) {
@@ -119,14 +159,8 @@ fn main() -> anyhow::Result<()> {
                     | "--trace"
             )
         });
-    let root = std::env::var_os("ARCHIVIST_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            directories::ProjectDirs::from("art", "1001", "Archivist")
-                .unwrap()
-                .data_local_dir()
-                .to_owned()
-        });
+    let lease = updates::installation_lease(headless)?;
+    let root = profile_dir();
     let new_dir = !root.exists();
     std::fs::create_dir_all(&root)?;
     #[cfg(unix)]
@@ -141,12 +175,19 @@ fn main() -> anyhow::Result<()> {
         lock.try_lock()
             .map_err(|_| anyhow::anyhow!("Archivist is already running"))?;
     }
-    let db = if headless {
-        library::Store::open(std::path::Path::new(":memory:"))?
+    let (db, lib, daemon) = if upgrading {
+        let offline = std::env::var_os("ARCHIVIST_OFFLINE").is_some();
+        let (db, lib, daemon) = updates::preflight(&root, offline)?;
+        (db, lib, Some(daemon))
     } else {
-        library::Store::open(&root.join("library.sqlite"))?
+        let db = if headless {
+            library::Store::open(std::path::Path::new(":memory:"))?
+        } else {
+            library::Store::open(&root.join("library.sqlite"))?
+        };
+        let lib = db.load()?;
+        (db, lib, None)
     };
-    let lib = db.load()?;
     let appearance = [ColorScheme::System, ColorScheme::Light, ColorScheme::Dark]
         [lib.settings.theme.min(2) as usize];
     let spec = AppSpec {
@@ -406,13 +447,21 @@ fn main() -> anyhow::Result<()> {
         );
         smoke::exercise(h.clone());
     }
-    let _tray = if headless { None } else { tray(h.clone()) };
-    let app = if _tray.is_some() {
+    let tray = if headless { None } else { tray(h.clone()) };
+    let app = if tray.is_some() {
         app.keep_running().windowless_at_login()
     } else {
         app
     };
-    app.init(move || State::new(db, lib, root, h, headless))
-        .run();
+    app.init(move || {
+        let mut state = State::new(db, lib, root, h, headless);
+        if !headless {
+            state.start(daemon);
+        }
+        state.updates.tray = tray;
+        state.start_updates(lease);
+        state
+    })
+    .run();
     Ok(())
 }

@@ -158,6 +158,18 @@ impl Store {
         )?;
         Ok(Self(db))
     }
+    // A replacement may only acknowledge an existing profile. Opening it must
+    // not silently recreate missing tables or generate a new ownership tag.
+    pub fn reopen(path: &Path) -> Result<(Self, Library)> {
+        let db = Self(Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?);
+        db.0.execute_batch("PRAGMA synchronous=FULL;")?;
+        let lib = db.load_existing()?;
+        db.files()?;
+        Ok((db, lib))
+    }
     pub fn load(&self) -> Result<Library> {
         let tag = self.0.query_row(
             "SELECT 'Archivist/' || lower(hex(randomblob(16)))",
@@ -172,6 +184,9 @@ impl Store {
             "INSERT OR IGNORE INTO catalog VALUES(1,?1)",
             [serde_json::to_string(&initial)?],
         )?;
+        self.load_existing()
+    }
+    fn load_existing(&self) -> Result<Library> {
         let raw: String = self
             .0
             .query_row("SELECT body FROM catalog WHERE id=1", [], |r| r.get(0))?;

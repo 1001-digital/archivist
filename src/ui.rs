@@ -12,6 +12,7 @@ mod palette;
 mod stats;
 #[cfg(test)]
 mod tests;
+mod updates;
 mod viewer;
 
 use rune_kit_core::{
@@ -486,14 +487,7 @@ fn header(s: &State, p: Style, w: f32, insets: ChromeInsets) -> El {
                     "Add account",
                     open(Panel::Account),
                 ))
-                .child(glyph(
-                    s,
-                    p,
-                    "settings",
-                    "settings",
-                    "Settings and nodes",
-                    open(Panel::Settings),
-                )),
+                .child(updates::settings_button(s, p)),
         )
 }
 fn notice_height(p: Style) -> f32 {
@@ -1000,6 +994,9 @@ pub fn detached(s: &State, cx: &mut Cx<State>) -> El {
     let (width, height) = cx.window_size();
     let k = kit(s, cx);
     let p = Style::new(&k);
+    if s.updates.status == crate::updates::Status::Restarting {
+        return updates::restarting(p);
+    }
     let insets = cx.chrome_insets();
     let full = cx.is_full_screen();
     let mut view = col()
@@ -1257,8 +1254,12 @@ fn activity(s: &State, p: Style, width: f32) -> (El, String) {
     )
 }
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    s.updates.on_view(&s.h);
     let k = kit(s, cx);
     let p = Style::new(&k);
+    if s.updates.status == crate::updates::Status::Restarting {
+        return updates::restarting(p);
+    }
     let (w, h) = cx.window_size();
     let insets = cx.chrome_insets();
     let h = h - insets.top;

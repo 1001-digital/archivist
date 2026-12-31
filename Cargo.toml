@@ -6,6 +6,7 @@ rust-version = "1.99"
 
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "79f486732d8f0e331b8d553b360a0a2c7720dbeb", default-features = false, features = ["desktop-shell","accessibility","native-file-dialog","embedded-fonts","text-selection","text-edit","text-full","macos-standard-menus","metal-backend","metal-wgsl-compiler","cpu-boot","x11","wgsl-compiler","png","bmp","jpeg","webp","svg","svg-raster","headless","retained-paint","partial-damage","json","gif","animated","media","macos-media","dbus","icons"] }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "79f486732d8f0e331b8d553b360a0a2c7720dbeb", default-features = false, features = ["in-app", "ed25519", "tar-zst"] }
 rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "79f486732d8f0e331b8d553b360a0a2c7720dbeb", default-features = false, features = ["extra-widgets","table","menu"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 url = "2"
@@ -24,10 +25,12 @@ chrono="0.4"
 ethabi = { version="18", default-features=false, features=["std"] }
 cid="0.11"
 raw-window-handle="0.6"
+rustix = { version = "1", features = ["fs", "process"] }
 [build-dependencies]
 cc="1"
 pkg-config="0.3"
 [dev-dependencies]
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "79f486732d8f0e331b8d553b360a0a2c7720dbeb", default-features = false, features = ["manifest-sign"] }
 tempfile="3"
 [profile.dev]
 debug=0

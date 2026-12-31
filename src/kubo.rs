@@ -265,7 +265,12 @@ impl Daemon {
         matches!(self.child.try_wait(), Ok(None))
     }
     pub fn start(repo: &Path, offline: bool) -> Result<Self> {
-        fs::create_dir_all(repo)?;
+        Self::launch(repo, offline, None)
+    }
+    pub fn reopen(repo: &Path, offline: bool, peer: &str) -> Result<Self> {
+        Self::launch(repo, offline, Some(peer))
+    }
+    fn launch(repo: &Path, offline: bool, peer: Option<&str>) -> Result<Self> {
         let cmd = || {
             let mut c = Command::new(executable());
             c.env("IPFS_PATH", repo).stdin(Stdio::null());
@@ -273,6 +278,8 @@ impl Daemon {
         };
         let config = repo.join("config");
         if !config.exists() {
+            ensure!(peer.is_none(), "Missing local IPFS identity");
+            fs::create_dir_all(repo)?;
             ensure!(
                 cmd()
                     .arg("init")
@@ -293,6 +300,14 @@ impl Daemon {
             ]);
             fs::write(&config, serde_json::to_vec_pretty(&j)?)?;
         }
+        let expect =
+            serde_json::from_slice::<Value>(&fs::read(&config)?)?["Identity"]["PeerID"].clone();
+        if let Some(peer) = peer {
+            ensure!(
+                !peer.is_empty() && expect == peer,
+                "Unexpected local IPFS identity"
+            );
+        }
         let log = fs::File::create(repo.join("desktop.log"))?;
         let mut c = cmd();
         c.arg("daemon").arg("--migrate=false");
@@ -300,8 +315,24 @@ impl Daemon {
             c.arg("--offline");
         }
 
-        let expect =
-            serde_json::from_slice::<Value>(&fs::read(&config)?)?["Identity"]["PeerID"].clone();
+        #[cfg(target_os = "linux")]
+        if peer.is_some() {
+            use rustix::process::{Signal, getppid, set_parent_process_death_signal};
+            use std::os::unix::process::CommandExt;
+            // Rune can terminate a slow replacement before its first frame.
+            // Only the replacement's main thread launches Kubo in this mode.
+            let parent = rustix::process::getpid();
+            // SAFETY: the post-fork callback only makes raw process syscalls.
+            unsafe {
+                c.pre_exec(move || {
+                    set_parent_process_death_signal(Some(Signal::TERM))?;
+                    if getppid() != Some(parent) {
+                        return Err(std::io::ErrorKind::Interrupted.into());
+                    }
+                    Ok(())
+                });
+            }
+        }
         let mut child = c.stdout(log.try_clone()?).stderr(log).spawn()?;
         for _ in 0..180 {
             std::thread::sleep(Duration::from_millis(100));

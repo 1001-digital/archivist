@@ -44,6 +44,43 @@ fn dialog_scroll(body: El) -> El {
 fn stack() -> El {
     col().w_full().gap(14.)
 }
+fn update_consent(p: Style) -> El {
+    let body = stack()
+        .child(
+            p.label(
+                "Archivist can check daily. You choose when to download and restart.",
+                14.,
+                400.,
+                p.fg,
+            )
+            .w_full()
+            .wrap(),
+        )
+        .child(caption(
+            "The update server sees your IP address. Checks omit accounts, files and node details.",
+            p,
+        ))
+        .child(caption("You can change this in Settings → Updates.", p));
+    let choose = |enabled| {
+        move |s: &mut State, _: &mut Tx| {
+            s.set_auto_updates(enabled);
+            s.panel = Panel::None
+        }
+    };
+    let details = dialog_scroll(body)
+        .label("About automatic checks")
+        .focusable(true)
+        .focus_ring(2., 2., p.k.c.border_focus);
+    stack().child(details).child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(12.)
+            .child(gap())
+            .child(btn(p, "update-decline", "No thanks", choose(false)).autofocus())
+            .child(primary(p, "update-enable", "Check daily", choose(true))),
+    )
+}
 fn settings(s: &State, p: Style) -> El {
     let themes = SegmentedControl::new(
         &["System", "Light", "Dark"],
@@ -94,10 +131,9 @@ fn settings(s: &State, p: Style) -> El {
         .gap(12.)
         .child(setting("Appearance", themes))
         .child(setting("Launch at login", login))
-        .child(caption(
-            "Appearance and login changes apply immediately.",
-            p,
-        ))
+        .child(caption("Only connection changes need saving.", p))
+        .child(rule(p))
+        .child(updates::settings(s, p))
         .child(rule(p))
         .child(
             row()
@@ -1497,6 +1533,7 @@ pub(super) fn panel(
             None => ("Pin", pin(s, p)),
         },
         Panel::Settings => ("Settings", settings(s, p)),
+        Panel::UpdateConsent => ("Check for updates automatically?", update_consent(p)),
         Panel::Scope => ("Pin", scope(s, p)),
         Panel::Review => ("Review import", review(s, p)),
         Panel::Sources => ("Accounts & collections", sources(s, p)),

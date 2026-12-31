@@ -39,6 +39,7 @@ pub enum Panel {
     Search,
     Pin,
     Settings,
+    UpdateConsent,
     Scope,
     Review,
     Sources,
@@ -86,10 +87,12 @@ impl Review {
     }
 }
 pub struct State {
+    pub updates: crate::updates::Updates,
+    pub exports: usize,
     pub still: bool,
     pub importing: bool,
     recovered: HashSet<String>,
-    recovering: bool,
+    pub recovering: bool,
     pub collection_page: usize,
     pub stats_page: usize,
     pub action_contract: String,
@@ -171,7 +174,9 @@ impl State {
             ..Default::default()
         };
         let key_value = std::env::var("EVMNOW_API_KEY").unwrap_or_default();
-        let mut s = Self {
+        Self {
+            updates: Default::default(),
+            exports: 0,
             field_error: None,
             sort_menu: Default::default(),
             still: false,
@@ -247,13 +252,13 @@ impl State {
                 table.set_sort("name", rune_kit_core::SortDir::Ascending);
                 table
             },
-        };
-        if !headless {
-            s.start()
         }
-        s
     }
-    fn start(&mut self) {
+    pub fn start(&mut self, initial: Option<Daemon>) {
+        if let Some(daemon) = initial {
+            self.node = Some(daemon.node.clone());
+            *self.daemon.lock().unwrap() = Some(daemon);
+        }
         let keeper = self.daemon.clone();
         let dir = self.root.clone();
         let h = self.h.clone();
@@ -287,10 +292,10 @@ impl State {
                         if !process.as_mut().is_some_and(Daemon::running) {
                             let daemon = Daemon::start(&dir.join("kubo"), offline)?;
                             let n = daemon.node.clone();
-                            engine.local = n.clone();
                             *process = Some(daemon);
                             h.update(move |s, _| s.node = Some(n));
                         }
+                        engine.local = process.as_ref().unwrap().node.clone();
                     }
                     let library = engine.db.load()?;
                     if let Err(e) = engine.reconcile(&library, generation, |snap| {
@@ -338,7 +343,7 @@ impl State {
         if self.worker.as_ref().is_some_and(|x| x.is_finished()) {
             self.notice.clear();
             self.revision.store(0, Ordering::Release);
-            self.start();
+            self.start(None);
             return;
         }
         let generation = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
@@ -562,6 +567,9 @@ impl State {
         self.field_error = None;
         self.sort_menu.close();
         if self.panel != Panel::None {
+            if self.panel == Panel::UpdateConsent {
+                self.set_auto_updates(false);
+            }
             if self.panel == Panel::Pin {
                 self.new_pin_request();
                 self.local_pin = None;
@@ -1443,6 +1451,7 @@ impl State {
             return;
         };
         self.notice = "Saving to Downloads…".into();
+        self.exports += 1;
         thread::spawn(move || {
             let result = (|| -> Result<PathBuf> {
                 let cid = f.cid.parse::<cid::Cid>()?;
@@ -1478,6 +1487,7 @@ impl State {
                 Ok(dest)
             })();
             h.update(move |s, _| {
+                s.exports -= 1;
                 s.notice = match result {
                     Ok(p) => format!("Saved {}", p.display()),
                     Err(e) => e.to_string(),
