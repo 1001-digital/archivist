@@ -3,6 +3,8 @@ import { githubDownload } from "./github.mjs";
 // Mirror PUBLIC_FILES and stable() in scripts/release/release.py. The release
 // bucket may also contain private objects. Never list it or pass through keys.
 const packages = new Set([
+  "archivist-macos-amd64.dmg",
+  "archivist-macos-arm64.dmg",
   "archivist-macos-amd64.zip",
   "archivist-macos-arm64.zip",
   "archivist-linux-amd64.tar.gz",
@@ -57,7 +59,13 @@ async function download(request, bucket, key) {
   headers.set("Last-Modified", object.uploaded.toUTCString());
   headers.set("Content-Length", object.size);
   headers.set("X-Content-Type-Options", "nosniff");
-  if (archive) headers.set("Accept-Ranges", "bytes");
+  if (archive) {
+    headers.set("Accept-Ranges", "bytes");
+    headers.set("Content-Disposition", 'attachment; filename="' + key.split("/").pop() + '"');
+  }
+  if (key === "archivist/stable/latest.json") {
+    headers.set("X-Archivist-Mac-Installer", object.customMetadata?.["mac-installer"] === "dmg" ? "dmg" : "zip");
+  }
   // R2 can report a range spanning the entire object, even on a normal GET.
   if (range && object.range?.length < object.size) {
     const { offset, length } = object.range;

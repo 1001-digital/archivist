@@ -10,6 +10,14 @@ Pushes to `main` run [checks](../.github/workflows/checks.yml). Changes to `Carg
 
 Only `main` saves [shared caches](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching). Each runner uses its own compiled dependencies keyed by Rust version, manifest, lockfile and Cargo configuration. Cargo uses its default parallelism. The workflow removes Archivist's build outputs before saving so each tag recompiles the app with its own release settings. Signing and publishing jobs never restore build caches.
 
+## Mac disk images
+
+Use Python 3.11 or newer for Mac packaging. Run `scripts/package.sh` to produce the DMG and ZIP in `dist/`. The first run uses [hash-pinned wheels](../scripts/release/dmg-requirements.txt) in a private virtual environment. CI installs these before it imports any signing credentials. Building and checking the image requires no running Finder or Apple Events permissions.
+
+The [Figma background](https://www.figma.com/design/0WzxAwz7q6U9XxfEjTBQkF/Archivist?node-id=65-11379) exports as `assets/installer/background.png` and `background@2x.png`. Keep both exports at 640 × 380 points and omit the preview icons and title bar. [The disk image builder](../scripts/release/mac-dmg.py) uses a multi-resolution TIFF and positions Finder’s real app and Applications link over it. The check mounts the image read-only and compares the embedded bundle, images, Finder settings and link with the expected layout.
+
+Deploy the [updated Worker and website](website.md) before the first release with disk images. The site still offers ZIPs until the stable release contains both DMGs.
+
 ## Configure the channel
 
 1. Protect `main` and review release workflow changes. Enforce [tag rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets) for `v*`. Restrict creation to trusted releasers and prevent changes and deletion. Protect tag creation even if the workflow verifies signatures. A tag selects the code Actions runs.
@@ -61,19 +69,20 @@ The [tag check](../scripts/release/check-tag.sh) verifies the remote annotated t
 ## What Actions publishes
 
 1. Builders without signing keys test the app and bundled Kubo, check the Linux install and update layout, and test the staged macOS ZIPs. Every official build embeds the same version, run number, origin and public key.
-2. Each Mac signing job starts as soon as its architecture's build passes. It validates the staged files, signs Kubo and the app with hardened runtime, notarizes, staples and verifies the resulting ZIP. The isolated metadata signer waits for both notarized ZIPs and both Linux builds before signing the final archives.
-3. The [publisher](../scripts/release/github-release.sh) verifies the signed candidate and compares it with GitHub's designated latest stable release if one exists. It uploads 11 files to a draft, downloads and compares every file, verifies signatures again and rechecks the tag. Only then does it publish the draft as latest and confirm immutability.
+2. Each Mac signing job starts as soon as its architecture's build passes. It validates the staged files, signs Kubo and the app with hardened runtime, then notarizes and staples the app. It verifies the ZIP, builds the DMG from that same app, signs and notarizes the disk image separately, staples it and checks Gatekeeper. The metadata signer waits for both verified Mac packages on each architecture and both Linux builds.
+3. The [publisher](../scripts/release/github-release.sh) verifies the signed candidate and compares it with GitHub's designated latest stable release if one exists. It uploads 13 files to a draft, downloads and compares every file, verifies signatures again and rechecks the tag. Only then does it publish the draft as latest and confirm immutability.
 4. The [live check](../scripts/release/release.py) retries the stable alias while GitHub catches up, then checks every versioned file against the build over HTTPS. Confirm the website offers all four installers and an older official app sees the expected update.
 
-Each architecture (`arm64` and `amd64`) has three archives.
+Each architecture (`arm64` and `amd64`) has four packages.
 
 | Archive | Use |
 | --- | --- |
-| `archivist-macos-ARCH.zip` | First install and in-app update |
+| `archivist-macos-ARCH.dmg` | Drag-to-install disk image |
+| `archivist-macos-ARCH.zip` | In-app update |
 | `archivist-linux-ARCH.tar.gz` | First install with `install-for-me.sh` |
 | `archivist-linux-ARCH.tar.zst` | Managed in-app update |
 
-The other five files are `latest.json`, `NOTES.txt`, `archivist.pem`, `SHA256SUMS` and `SHA256SUMS.sig`. The detached signature covers the checksum list for all six archives, the exact feed, notes and verification key. Rune also signs the four update targets individually.
+The other five files are `latest.json`, `NOTES.txt`, `archivist.pem`, `SHA256SUMS` and `SHA256SUMS.sig`. The detached signature covers the checksum list for all eight packages, the exact feed, notes and verification key. Rune also signs the four update targets individually.
 
 ## Retry and recovery
 
@@ -108,7 +117,7 @@ export ARCHIVIST_UPDATE_ORIGIN=https://downloads.example.org
 
 1. Substitute the actual test origin. On each target set `ARCHIVIST_OFFICIAL=1`, `ARCHIVIST_UPDATE_PUBLIC_KEY` and `ARCHIVIST_UPDATE_ORIGIN`. macOS also needs `ARCHIVIST_MAC_SIGN_IDENTITY`, `ARCHIVIST_MAC_TEAM_ID` and a configured `ARCHIVIST_NOTARY_PROFILE`.
 2. Run `RELEASE_VERSION=1.2.2 ARCHIVIST_UPDATE_SEQUENCE=41 scripts/package.sh`. Install the Mac app in Applications or run `./install-for-me.sh` on Linux. Record the library tag, Kubo peer ID and a sample pinned CID.
-3. Repeat with version `1.2.3` and sequence `42`. Collect all six new archives from the same commit in a clean `dist/` on the rehearsal signer. The following commands replace any old metadata there.
+3. Repeat with version `1.2.3` and sequence `42`. Collect all eight new packages from the same commit in a clean `dist/` on the rehearsal signer. The following commands replace any old metadata there.
 
 ```sh
 export RELEASE_VERSION=1.2.3 ARCHIVIST_UPDATE_SEQUENCE=42
@@ -118,7 +127,7 @@ ARCHIVIST_UPDATE_SIGNING_KEY=$(cat "$testdir/seed") \
 python3 scripts/release/release.py verify dist
 ```
 
-Serve the 11 files under `/archivist/releases/1.2.3/` and copy `latest.json` to `/archivist/stable/latest.json` last. From the first build, use **Settings → Updates** and check the [rollout cases](updates.md#rollout). Keep rehearsal keys, versions and sequence numbers out of production.
+Serve the 13 files under `/archivist/releases/1.2.3/` and copy `latest.json` to `/archivist/stable/latest.json` last. From the first build, use **Settings → Updates** and check the [rollout cases](updates.md#rollout). Keep rehearsal keys, versions and sequence numbers out of production.
 
 ## Optional operator publication
 

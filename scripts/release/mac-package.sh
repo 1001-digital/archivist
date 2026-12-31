@@ -18,18 +18,22 @@ mac_verify_signature() (
   done
 )
 
+mac_dmg() {
+  .build/dmg/bin/python -I scripts/release/mac-dmg.py "$@"
+}
+
 mac_notarize() (
-  work=$1
+  file=$1
   shift
-  receipt="$work/notarization.plist"
-  if ! xcrun notarytool submit "$work/submit.zip" --keychain-profile "$ARCHIVIST_NOTARY_PROFILE" "$@" \
+  receipt="$file.notarization.plist"
+  if ! xcrun notarytool submit "$file" --keychain-profile "$ARCHIVIST_NOTARY_PROFILE" "$@" \
       --wait --timeout 45m --no-progress --output-format plist > "$receipt" ||
       [ "$(plutil -extract status raw "$receipt")" != Accepted ]; then
     echo "Notarization failed. Inspect the submission using notarytool log." >&2
     plutil -p "$receipt" >&2 || true
     exit 1
   fi
-  echo "Accepted submission $(plutil -extract id raw "$receipt")"
+  echo "Accepted ${file##*/} submission $(plutil -extract id raw "$receipt")"
 )
 
 mac_sign_package() (
@@ -46,7 +50,7 @@ mac_sign_package() (
   mac_verify_signature "$app" submitted
 
   ditto -c -k --keepParent "$app" "$work/submit.zip"
-  mac_notarize "$work" "$@"
+  mac_notarize "$work/submit.zip" "$@"
   xcrun stapler staple "$app"
 
   # Verify what a user gets after unpacking the final, stapled ZIP.
@@ -56,4 +60,17 @@ mac_sign_package() (
   mac_verify_signature "$verified" final
   xcrun stapler validate "$verified"
   spctl --assess --type execute --verbose "$verified"
+
+  # Install the exact same stapled app as the Rune ZIP. The disk image has
+  # its own signature and notarization ticket, separate from the app's.
+  image="${archive%.zip}.dmg"
+  mac_dmg build "$verified" "$image"
+  codesign --timestamp --identifier art.1001.archivist.installer \
+    --sign "$ARCHIVIST_MAC_SIGN_IDENTITY" "$@" "$image"
+  mac_notarize "$image" "$@"
+  xcrun stapler staple "$image"
+  codesign --verify --strict "-R=anchor apple generic and certificate leaf[subject.OU] = \"$ARCHIVIST_MAC_TEAM_ID\"" "$image"
+  xcrun stapler validate "$image"
+  spctl --assess --type open --context context:primary-signature --verbose "$image"
+  mac_dmg verify "$verified" "$image"
 )

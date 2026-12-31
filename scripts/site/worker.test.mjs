@@ -53,6 +53,7 @@ test("the standalone page has a trailing slash for relative links, objects have 
   assert.equal(redirect.headers.get("Location"), origin + "/archivist/");
   const files = [
     "archivist-macos-amd64.zip", "archivist-macos-arm64.zip",
+    "archivist-macos-amd64.dmg", "archivist-macos-arm64.dmg",
     "archivist-linux-amd64.tar.gz", "archivist-linux-arm64.tar.gz",
     "archivist-linux-amd64.tar.zst", "archivist-linux-arm64.tar.zst",
     "NOTES.txt", "latest.json", "archivist.pem", "SHA256SUMS", "SHA256SUMS.sig",
@@ -72,9 +73,18 @@ test("the standalone page has a trailing slash for relative links, objects have 
   }
 });
 
+test("R2 advertises DMGs only after the stable object is promoted", async () => {
+  for (const format of ["dmg", "zip"]) {
+    const customMetadata = format === "dmg" ? { "mac-installer": "dmg" } : undefined;
+    const response = await fetchPath(feed, { get: () => ({ ...metadata(), customMetadata, body: bytes }) });
+    assert.equal(response.headers.get("X-Archivist-Mac-Installer"), format);
+  }
+});
+
 test("reject private keys, invalid versions and writes before accessing either binding", async () => {
   for (const path of [
     "/archivist/secrets", "/archivist/stable/NOTES.txt", "/archivist//index.html",
+    version + "archivist-macos-arm64.dmg.sha256", version + "archivist-macos-x86_64.dmg",
     version + "latest.json.bak", version + "archivist.pem/private", version + "%4EOTES.txt",
     ...["1.2", "1.02.3", "0.1.0-beta", "4294967296.0.0"].map(v => `/archivist/releases/${v}/NOTES.txt`),
   ]) {

@@ -14,7 +14,9 @@ Archivist’s original source code is available under the [MIT license](LICENSE)
 
 The [Mac downloads](https://archivist.1001.digital/#macos) require macOS 13 or later. For the [Linux downloads](https://archivist.1001.digital/#linux), use a desktop distribution with glibc 2.39 or later and the WebKitGTK 4.1 runtime, such as Ubuntu 24.04. On older distributions such as Debian 12, [build from source](#build-and-verify) to link against your system libraries.
 
-On macOS, move **Archivist.app** into Applications and open it. Local builds are ad hoc signed and unnotarized. On Linux, extract the package and run `./install-for-me.sh` to install for your user and add a launcher. To keep it portable, run `./archivist` with `ipfs` beside it. The optional `./install-desktop-entry.sh` adds a launcher for that folder.
+On macOS, open the disk image and drag **Archivist** onto **Applications**. Eject the disk image and open Archivist from Applications. For older ZIP downloads, unzip the app first. Local builds are ad hoc signed and unnotarized.
+
+On Linux, extract the package and run `./install-for-me.sh` to install for your user and add a launcher. To keep it portable, run `./archivist` with `ipfs` beside it. The optional `./install-desktop-entry.sh` adds a launcher for that folder.
 
 ## Browse
 
@@ -93,7 +95,9 @@ Use **Settings → Open data folder** to find `library.sqlite`, the `inline/` ca
 
 ## Build and verify
 
-Use Rust 1.99 or later, Git, curl, a C/C++ toolchain, CMake, Perl with shasum and pkg-config. On macOS install Xcode command line tools. On Debian 12 install the Linux dependencies with
+Use Rust 1.99 or later, Git, curl, a C/C++ toolchain, CMake, Perl with shasum and pkg-config. On macOS install Xcode command line tools. Building the Mac installer requires Python 3.11 or newer. Set `PYTHON` to its path if `python3` is older. The packaging script installs [pinned disk image tools](scripts/release/dmg-requirements.txt) in `.build/dmg/` on first use.
+
+On Debian 12 install the Linux dependencies with
 
 ```sh
 sudo apt install build-essential cmake pkg-config git curl perl zstd libwebkit2gtk-4.1-dev \

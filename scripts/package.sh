@@ -18,6 +18,9 @@ if [ "$official" = 1 ]; then
     fi
   fi
 fi
+if [ "$os" = Darwin ] && { [ "$official" = 0 ] || [ "${ARCHIVIST_MAC_STAGE_ONLY:-0}" != 1 ]; }; then
+  scripts/release/setup-dmg.sh
+fi
 if [ -z "${ARCHIVIST_KUBO:-}" ]; then scripts/kubo.sh; fi
 ipfs="${ARCHIVIST_KUBO:-.build/kubo/ipfs}"
 "$ipfs" version | grep -Fx 'ipfs version 0.43.2'
@@ -79,11 +82,19 @@ Darwin)
     ditto -x -k "$work/$zip" "$work/verify"
     codesign --verify --deep --strict --verbose "$work/verify/Archivist.app"
   fi
+  # A staged ZIP is the only input to the separate official signing job.
+  # Preview installers use the same layout with ad-hoc app signatures.
+  dmg="archivist-macos-$arch.dmg"
+  if [ "$official" = 0 ]; then
+    mac_dmg build "$app" "$work/$dmg"
+    mac_dmg verify "$app" "$work/$dmg"
+  fi
   verified="$work/verify/Archivist.app"
   check_version "$verified/Contents/MacOS/archivist"
   "$verified/Contents/MacOS/ipfs" version | grep -Fx 'ipfs version 0.43.2'
   ditto "$app" "$dist/Archivist.app"
   mv "$work/$zip" "$dist/"
+  if [ -f "$work/$dmg" ]; then mv "$work/$dmg" "$dist/"; fi
   ;;
 Linux)
   umask 022

@@ -42,10 +42,10 @@
   <section>
     <h2>macOS</h2>
     <nav aria-label="Download for macOS">
-      <a data-file="archivist-macos-arm64.zip">Apple silicon · ZIP</a>
-      <a data-file="archivist-macos-amd64.zip">Intel · ZIP</a>
+      <a data-file="archivist-macos-arm64.dmg">Apple silicon · DMG</a>
+      <a data-file="archivist-macos-amd64.dmg">Intel · DMG</a>
     </nav>
-    <p>Open the ZIP and move <strong>Archivist.app</strong> into Applications.</p>
+    <p id="mac-install">Open the DMG and drag <strong>Archivist</strong> into Applications. Eject the disk image, then open Archivist from Applications.</p>
   </section>
   <section>
     <h2>Linux</h2>
@@ -78,6 +78,13 @@ openssl pkeyutl -verify -rawin -pubin -inkey archivist.pem -sigfile SHA256SUMS.s
     const {app, channel, release} = await response.json();
     if (app !== "art.1001.archivist" || channel !== "stable" ||
         typeof release.version !== "string" || !/^\d{1,10}\.\d{1,10}\.\d{1,10}$/.test(release.version)) throw new Error();
+    if (response.headers.get("X-Archivist-Mac-Installer") !== "dmg") {
+      for (const link of document.querySelectorAll('a[data-file$=".dmg"]')) {
+        link.dataset.file = link.dataset.file.replace(/\.dmg$/, ".zip");
+        link.textContent = link.textContent.replace("DMG", "ZIP");
+      }
+      document.getElementById("mac-install").textContent = "Open the ZIP and drag Archivist into Applications.";
+    }
     for (const link of document.querySelectorAll("a[data-file]")) {
       link.href = "./releases/" + release.version + "/" + link.dataset.file;
     }

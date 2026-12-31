@@ -35,10 +35,10 @@ xcrun() {
 }
 exit_code=0
 for status in Invalid 'In Progress'; do
-  if mac_notarize "$tmp" 2>"$tmp/error"; then exit 1; fi
+  if mac_notarize "$tmp/submit.zip" 2>"$tmp/error"; then exit 1; fi
 done
 status=Accepted
-mac_notarize "$tmp" >/dev/null
+mac_notarize "$tmp/submit.zip" >/dev/null
 exit_code=1
-if mac_notarize "$tmp" 2>"$tmp/error"; then exit 1; fi
+if mac_notarize "$tmp/installer.dmg" 2>"$tmp/error"; then exit 1; fi
 echo "macOS package and offline notarization checks passed"

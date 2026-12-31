@@ -1,6 +1,6 @@
 # Verify an Archivist download
 
-Start with the archive for your platform and the matching [GitHub release](https://github.com/1001-digital/archivist/releases). Save `SHA256SUMS`, `SHA256SUMS.sig`, and `archivist.pem` from that release in the same folder. Keep the original ZIP or tarball until verification finishes.
+Start with the archive for your platform and the matching [GitHub release](https://github.com/1001-digital/archivist/releases). Save `SHA256SUMS`, `SHA256SUMS.sig`, and `archivist.pem` from that release in the same folder. Keep the original disk image, ZIP or tarball until verification finishes.
 
 ## 1. Check the release key
 
@@ -30,15 +30,15 @@ Choose the exact filename you downloaded.
 
 | Platform | Filename |
 | --- | --- |
-| Mac with Apple silicon | `archivist-macos-arm64.zip` |
-| Mac with Intel | `archivist-macos-amd64.zip` |
+| Mac with Apple silicon | `archivist-macos-arm64.dmg` |
+| Mac with Intel | `archivist-macos-amd64.dmg` |
 | Linux on Intel or AMD | `archivist-linux-amd64.tar.gz` |
 | Linux on ARM64 | `archivist-linux-arm64.tar.gz` |
 
-For example, to verify the Apple silicon ZIP, run these commands in the download folder.
+For releases that shipped only ZIPs on macOS, use the matching `.zip` filename. For example, to verify the Apple silicon DMG, run these commands in the download folder.
 
 ```sh
-file=archivist-macos-arm64.zip
+file=archivist-macos-arm64.dmg
 awk -v file="$file" '$2 == file' SHA256SUMS | shasum -a 256 -c -
 ```
 

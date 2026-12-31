@@ -37,13 +37,15 @@ Inspect both images and check the title, description and image alt text in `web/
 
 ## Public downloads from GitHub
 
-The [release workflow](release.md) publishes the six archives and signed metadata together as an immutable GitHub Release. The [Worker](../scripts/site/worker.mjs) routes `/archivist` and `/archivist/*` before static assets. Keep those routes and the public `ARCHIVIST_UPDATE_PUBLIC_KEY` variable in [wrangler.jsonc](../wrangler.jsonc). Normal releases need no bucket, GitHub token in the Worker or site redeployment.
+The [release workflow](release.md) publishes the four installers, four update packages and signed metadata together as an immutable GitHub Release. The [Worker](../scripts/site/worker.mjs) routes `/archivist` and `/archivist/*` before static assets. Keep those routes and the public `ARCHIVIST_UPDATE_PUBLIC_KEY` variable in [wrangler.jsonc](../wrangler.jsonc). Normal releases need no bucket, GitHub token in the Worker or site redeployment.
 
 - `/archivist/` takes visitors to `/#install`. Before the first release, the stable feed returns 404 and the four download links remain disabled.
 - `/archivist/stable/latest.json` reads [GitHub’s latest asset](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases) and checks the feed identity. The [GitHub adapter](../scripts/site/github.mjs) verifies `SHA256SUMS.sig` with the configured Ed25519 public key and matches the exact feed bytes against the signed `latest.json` digest. It serves the verified feed with `Cache-Control: no-store`.
 - `/archivist/releases/VERSION/FILENAME` maps only the allowed release filenames to GitHub tag `vVERSION`. The Worker follows redirects internally, restricts destinations to the project’s release paths and GitHub asset hosts, and streams packages with single-range support. These files are immutable. Installed apps verify their own Rune targets. For manual downloads use [the signed checksum list](verify.md).
 
 Keep response bytes intact on all feed and package paths. Disable browser challenges, redirects, HTML rewriting and cache rules that override freshness there. The app rejects redirected downloads.
+
+Deploy the Worker and assets before tagging the first DMG release. The Worker sets `X-Archivist-Mac-Installer: dmg` when the signed checksum list includes both Mac disk images. The website keeps the ZIP instructions and links for older releases. The optional R2 publisher sets equivalent metadata on the stable object when it promotes a release. The Rune feed body stays unchanged.
 
 ## Check public downloads
 
@@ -56,7 +58,7 @@ curl -sSI "$origin/archivist/stable/latest.json"
 gh release view --repo 1001-digital/archivist --json tagName,isImmutable
 ```
 
-Compare the key fingerprint with [the pinned copy](verify.md). Confirm the four download links, the verification link for that tag and an older app’s update offer. The publishing job runs `python3 scripts/release/release.py live dist` with the signed files and matching build variables to check the feed and all 11 versioned objects.
+Compare the key fingerprint with [the pinned copy](verify.md). Check the installer header and confirm the four download links, the verification link for that tag and an older app’s update offer. The publishing job runs `python3 scripts/release/release.py live dist` with the signed files and matching build variables to check the feed and all 11 versioned objects.
 
 If the feed returns 502, check the deployed public key, GitHub asset availability and the detached signature. Missing or invalid metadata can block the feed even if individual packages are accessible. Never post temporary redirect URLs from GitHub in issue reports. For a failed live check after publication, follow [release recovery](release.md#retry-and-recovery).
 

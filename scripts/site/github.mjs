@@ -57,9 +57,16 @@ async function stable(request, publicKey) {
   if (!await crypto.subtle.verify("Ed25519", key, signature, sums)) throw Error("Bad signature");
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   const hex = Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");
-  if (!decode.decode(sums).split("\n").includes(hex + "  latest.json")) throw Error("Feed changed");
+  const lines = decode.decode(sums).split("\n");
+  if (!lines.includes(hex + "  latest.json")) throw Error("Feed changed");
+  // A deployment may precede the first DMG release. Only advertise disk
+  // images when both architectures are present in this signed checksum list.
+  const hasImages = ["arm64", "amd64"].every(arch =>
+    lines.some(line => /^[a-f0-9]{64}/.test(line) && line.slice(64) === "  archivist-macos-" + arch + ".dmg")
+  );
   return new Response(request.method === "HEAD" ? null : bytes, {
-    headers: { ...noCache, "Content-Type": "application/json", "X-Content-Type-Options": "nosniff" },
+    headers: { ...noCache, "Content-Type": "application/json", "X-Content-Type-Options": "nosniff",
+      "X-Archivist-Mac-Installer": hasImages ? "dmg" : "zip" },
   });
 }
 

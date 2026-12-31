@@ -26,7 +26,10 @@ class DownloadPage(unittest.TestCase):
                 candidate.check_channel()
 
     def test_website_matches_the_signed_installer_set(self):
-        packages = {name for name in release.PACKAGES if name.endswith((".zip", ".tar.gz"))}
+        packages = set(release.INSTALLERS)
+        self.assertEqual(len(packages), 4)
+        self.assertTrue(packages.isdisjoint(release.TARGETS.values()))
+        self.assertEqual(len(release.PUBLIC_FILES), 13)
         site = (release.HERE.parents[1] / "web/index.html").read_text(encoding="utf-8")
         links = []
 
@@ -41,6 +44,10 @@ class DownloadPage(unittest.TestCase):
         for link in links:
             self.assertNotIn("href", link)
             self.assertEqual(link["aria-disabled"], "true")
+        links.clear()
+        Installers().feed(release.download_page())
+        self.assertCountEqual([link["data-file"] for link in links],
+                              [*packages, "SHA256SUMS", "SHA256SUMS.sig", "archivist.pem"])
         self.assertIn('id="verify"', release.download_page())
 
 
@@ -83,6 +90,21 @@ class Fixture(unittest.TestCase):
         self.assertNotIn(b"private.txt", (self.dist / "SHA256SUMS").read_bytes())
         self.assertNotIn((self.root / "key").read_bytes().strip(), self.feed)
         self.candidate.verify()
+
+    def test_mac_installers_are_signed_separately_from_rune_zips(self):
+        for arch in ("arm64", "amd64"):
+            image = self.dist / f"archivist-macos-{arch}.dmg"
+            self.assertIn(image.name, (self.dist / "SHA256SUMS").read_text())
+            self.assertNotIn(image.name.encode(), self.feed)
+            self.assertIn(image.with_suffix(".zip").name.encode(), self.feed)
+            original = image.read_bytes()
+            image.write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "Checksum list mismatch"):
+                self.candidate.verify()
+            image.unlink()
+            with self.assertRaisesRegex(ValueError, "Missing or invalid"):
+                self.candidate.sign(self.notes)
+            image.write_bytes(original)
 
     def test_live_verification_retries_feed_then_checks_all_files(self):
         with self.assertRaisesRegex(ValueError, "key must agree"):
@@ -177,6 +199,7 @@ class Fixture(unittest.TestCase):
             ]:
                 store.put(key, self.notes, immutable=immutable, etag=etag)
                 self.assertEqual(aws.call_args.args[-2:], (flag, value))
+                self.assertEqual("mac-installer=dmg" in aws.call_args.args, key == release.INDEX)
 
 
 class S3Stub:

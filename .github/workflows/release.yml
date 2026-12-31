@@ -141,6 +141,12 @@ jobs:
           cargo build --locked --target-dir target --manifest-path scripts/release/Cargo.toml
           python3 -B scripts/release/test_release.py
 
+      - &mac_python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: runner.os == 'macOS'
+        with:
+          python-version: '3.13'
+
       - name: Build archives without access to signing keys
         env:
           ARCHIVIST_OFFICIAL: ${{ needs.version.outputs.official == 'true' && '1' || '0' }}
@@ -161,6 +167,10 @@ jobs:
           case "$ARCHIVE" in
             *.zip)
               unzip -tq "$ARCHIVE"
+              if [[ "${{ needs.version.outputs.official }}" != true ]]; then
+                installer="${ARCHIVE%.zip}.dmg"
+                shasum -a 256 "$installer" > "$installer.sha256"
+              fi
               arch=arm64
               if [[ "$ARCHIVE" == *amd64* ]]; then arch=x86_64; fi
               for file in Archivist.app/Contents/MacOS/{archivist,ipfs}; do
@@ -187,6 +197,8 @@ jobs:
           path: |
             dist/${{ env.ARCHIVE }}
             dist/${{ env.ARCHIVE }}.sha256
+            dist/archivist-${{ matrix.platform }}.dmg
+            dist/archivist-${{ matrix.platform }}.dmg.sha256
             dist/archivist-${{ matrix.platform }}.tar.zst
             dist/archivist-${{ matrix.platform }}.tar.zst.sha256
           if-no-files-found: error
@@ -243,7 +255,7 @@ jobs:
     if: needs.version.outputs.official == 'true'
     environment: archivist-mac-signing
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 65
+    timeout-minutes: 115
     strategy: *mac_arm64
     env: &mac_signing_env
       ARCHIVE: archivist-${{ matrix.platform }}.zip
@@ -263,7 +275,10 @@ jobs:
           scripts/release/check-tag.sh
           cd dist
           shasum -a 256 "$ARCHIVE" | cmp - "$ARCHIVE.sha256"
-      - name: Sign and notarize the validated app
+      - *mac_python
+      - name: Install pinned disk image tools before importing credentials
+        run: scripts/release/setup-dmg.sh
+      - name: Sign, notarize and verify the app and installer
         env:
           ARCHIVIST_OFFICIAL: '1'
           ARCHIVIST_MAC_TEAM_ID: ${{ vars.ARCHIVIST_MAC_TEAM_ID }}
@@ -275,13 +290,18 @@ jobs:
           ARCHIVIST_NOTARY_ISSUER: ${{ vars.ARCHIVIST_NOTARY_ISSUER }}
         run: scripts/release/mac-signing.sh "dist/$ARCHIVE"
       - working-directory: dist
-        run: shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
+        run: |
+          for file in "$ARCHIVE" "${ARCHIVE%.zip}.dmg"; do
+            shasum -a 256 "$file" > "$file.sha256"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.platform }}
           path: |
             dist/${{ env.ARCHIVE }}
             dist/${{ env.ARCHIVE }}.sha256
+            dist/archivist-${{ matrix.platform }}.dmg
+            dist/archivist-${{ matrix.platform }}.dmg.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -292,7 +312,7 @@ jobs:
     if: needs.version.outputs.official == 'true'
     environment: archivist-mac-signing
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 65
+    timeout-minutes: 115
     strategy: *mac_amd64
     env: *mac_signing_env
     steps: *mac_signing_steps
@@ -323,7 +343,7 @@ jobs:
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           cargo build --locked --target-dir target --manifest-path scripts/release/Cargo.toml
-      - name: Sign six packages and four update targets
+      - name: Sign eight packages and four update targets
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.number }}
           ARCHIVIST_UPDATE_ORIGIN: ${{ vars.ARCHIVIST_UPDATE_ORIGIN }}

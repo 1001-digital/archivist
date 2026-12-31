@@ -5,7 +5,7 @@ import worker from "./worker.mjs";
 
 const origin = "https://archivist.1001.digital/archivist/";
 const stable = "stable/latest.json";
-const filename = "archivist-macos-arm64.zip";
+const filename = "archivist-macos-arm64.dmg";
 const archive = "releases/1.2.3/" + filename;
 const releases = "https://github.com/1001-digital/archivist/releases/";
 const latest = releases + "latest/download/latest.json";
@@ -15,14 +15,15 @@ const temporary = name => assets + name + "?sig=temporary";
 const bytes = Uint8Array.of(0, 1, 2, 255);
 const visitor = { Cookie: "private", Authorization: "private", "CF-Connecting-IP": "192.0.2.1" };
 
-function release(t) {
+function release(t, installers = []) {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const key = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url").toString("base64");
   const feed = JSON.stringify({
     schema: 1, app: "art.1001.archivist", artifact: "archivist", channel: "stable", sequence: 42,
     release: { version: "1.2.3", notes: "Faster previews", rollout_percent: 100, targets: {} },
   }) + "\n";
-  const sums = createHash("sha256").update(feed).digest("hex") + "  latest.json\n";
+  const sums = createHash("sha256").update(feed).digest("hex") + "  latest.json\n" +
+    installers.map(name => createHash("sha256").update(bytes).digest("hex") + "  " + name + "\n").join("");
   const files = {
     "latest.json": feed,
     SHA256SUMS: sums,
@@ -85,6 +86,20 @@ test("the stable alias verifies the signed checksum list for both GET and HEAD",
     ].sort());
     assert.ok(calls.every(r => r.method === "GET"));
     checkHeaders(calls, response);
+  }
+});
+
+test("stable installer format follows signed checksums without changing the Rune feed", async t => {
+  const intel = "archivist-macos-amd64.dmg";
+  for (const [names, format] of [[[], "zip"], [[filename], "zip"], [[filename, intel], "dmg"]]) {
+    await t.test(names.join(", ") || "legacy release", async context => {
+      const { get, files } = release(context, names);
+      const response = await get(stable);
+      assert.equal(response.headers.get("X-Archivist-Mac-Installer"), format);
+      assert.equal(await response.text(), files["latest.json"]);
+      files.SHA256SUMS += "0".repeat(64) + "  " + intel + "\n";
+      checkError(await get(stable), 502);
+    });
   }
 });
 

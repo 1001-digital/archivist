@@ -7,7 +7,7 @@ tag="v${RELEASE_VERSION:?}"
 scripts/release/check-tag.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-files=(archivist-linux-{amd64,arm64}.tar.{gz,zst} archivist-macos-{amd64,arm64}.zip
+files=(archivist-linux-{amd64,arm64}.tar.{gz,zst} archivist-macos-{amd64,arm64}.{zip,dmg}
        latest.json NOTES.txt SHA256SUMS SHA256SUMS.sig archivist.pem)
 # Always compare against GitHub's latest alias, even after a manual promotion.
 count=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq length)

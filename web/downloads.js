@@ -29,6 +29,17 @@ async function loadDownloads() {
     throw new Error();
   }
   const base = "/archivist/releases/" + release.version + "/";
+  // Older releases only shipped ZIPs. Keep their links and instructions
+  // usable until the stable channel has signed disk images for both Macs.
+  if (response.headers.get("X-Archivist-Mac-Installer") !== "dmg") {
+    for (const link of document.querySelectorAll("#macos a[data-file]")) {
+      link.dataset.file = link.dataset.file.replace(/\.dmg$/, ".zip");
+      const label = link.querySelector("small");
+      label.textContent = label.textContent.replace(".dmg", ".zip");
+    }
+    document.querySelector("#mac-install").textContent =
+      "Open the ZIP and drag Archivist into Applications. Open Archivist from there.";
+  }
   for (const link of document.querySelectorAll("a[data-file]")) {
     link.href = base + link.dataset.file;
     link.removeAttribute("aria-disabled");

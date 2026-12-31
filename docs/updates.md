@@ -4,7 +4,7 @@ Archivist uses [Rune Update](../src/updates/) for official macOS and Linux build
 
 ## What users see
 
-1. Install an official build. On macOS, move **Archivist.app** into Applications. On Linux, extract the tarball and run `./install-for-me.sh` to create a per-user installation and desktop entry. Older copies need this one manual upgrade.
+1. Install an official build. On macOS, open the DMG, drag **Archivist** into Applications and eject the disk image. On Linux, extract the tarball and run `./install-for-me.sh` to create a per-user installation and desktop entry. Older copies need this one manual upgrade.
 2. On the second interactive launch, Archivist asks **Check for updates automatically?** Daily checks are opt-in. **Settings → Updates** shows the installed version, a daily check switch and a **Check for updates** button. Changes take effect independently of **Save connections**.
 3. When a release is available, a badge on Settings and a tray entry point to the version, release notes and download size. Choose **Download update** or **Later**. After verification, choose **Restart and update** or **Later**. Closing a window never grants restart permission.
 4. If work is active or connection edits are unsaved, the restart button explains what needs to finish. Restarting still requires a click.
@@ -43,7 +43,7 @@ The [release guide](release.md) covers the signing environments, tag checks, reh
 | `linux-arm64` | `linux-arm64-zst` | tar.zst |
 | `linux-amd64` | `linux-x64-zst` | tar.zst |
 
-macOS uses the same ZIP for installation and updates. Linux first installs use a `.tar.gz`. The installer writes an `install.json` receipt that Rune carries forward when replacing the managed directory with a `.tar.zst` update. Both managed layouts include the app, Kubo, resources and licenses. The installation and data directories must stay separate, including custom `ARCHIVIST_HOME` paths.
+On macOS, the DMG installs the same signed and stapled app as the ZIP. Rune continues to download ZIP updates. Linux first installs use a `.tar.gz`. The installer writes an `install.json` receipt that Rune carries forward when replacing the managed directory with a `.tar.zst` update. Both managed layouts include the app, Kubo, resources and licenses. The installation and data directories must stay separate, including custom `ARCHIVIST_HOME` paths.
 
 The Worker verifies the Ed25519 signature over `SHA256SUMS` with its configured public key and matches the exact stable feed bytes against the signed digest. The app independently verifies [Rune’s target signatures](https://github.com/anomalyco/rune/blob/79f486732d8f0e331b8d553b360a0a2c7720dbeb/crates/rune-update/src/trust.rs) with the key embedded at build time. They bind the app, artifact, channel, sequence, version, platform, byte length and SHA-256. The app also checks the exact target URL, limits notes to 1,000 characters of plain text and keeps restart consent local.
 

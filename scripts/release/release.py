@@ -19,7 +19,12 @@ TARGETS = {
     "linux-arm64-zst": "archivist-linux-arm64.tar.zst",
     "linux-x64-zst": "archivist-linux-amd64.tar.zst",
 }
-PACKAGES = sorted([*TARGETS.values(), "archivist-linux-arm64.tar.gz", "archivist-linux-amd64.tar.gz"])
+# First installs and Rune payloads are different files on both platforms.
+INSTALLERS = [
+    "archivist-macos-arm64.dmg", "archivist-macos-amd64.dmg",
+    "archivist-linux-arm64.tar.gz", "archivist-linux-amd64.tar.gz",
+]
+PACKAGES = sorted([*TARGETS.values(), *INSTALLERS])
 CHECKED = [*PACKAGES, "NOTES.txt", "latest.json", "archivist.pem"]
 PUBLIC_FILES = [*CHECKED, "SHA256SUMS", "SHA256SUMS.sig"]
 INDEX = "archivist/stable/latest.json"
@@ -249,7 +254,8 @@ class S3:
         content_type = {".html": "text/html; charset=utf-8", ".json": "application/json",
                         ".txt": "text/plain; charset=utf-8"}.get(path.suffix, "application/octet-stream")
         cache = "public, max-age=31536000, immutable" if immutable else "no-cache, must-revalidate"
-        result = self.aws("put-object", key, "--body", path, "--cache-control", cache,
+        metadata = ["--metadata", "mac-installer=dmg"] if key == INDEX else []
+        result = self.aws("put-object", key, "--body", path, "--cache-control", cache, *metadata,
                           "--content-type", content_type, *condition)
         # A retry may find a partially uploaded version. HTTPS verification still
         # requires the existing object to match every byte of this signed build.

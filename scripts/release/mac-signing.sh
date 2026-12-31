@@ -36,7 +36,7 @@ python3 -I "$(dirname "$0")/mac-stage.py" "$1" "$work/stage"
 umask 077
 password=$(openssl rand -hex 32)
 security create-keychain -p "$password" "$ARCHIVIST_MAC_KEYCHAIN"
-security set-keychain-settings -lut 5400 "$ARCHIVIST_MAC_KEYCHAIN"
+security set-keychain-settings -lut 7200 "$ARCHIVIST_MAC_KEYCHAIN"
 security unlock-keychain -p "$password" "$ARCHIVIST_MAC_KEYCHAIN"
 # codesign --keychain restricts identity selection, but chain building uses
 # the user search list. Fresh runners need the intermediate from the PKCS#12.
@@ -57,3 +57,4 @@ rm "$work/cert.p12" "$work/private.p8"
 umask 022
 mac_sign_package "$work/stage/Archivist.app" "$work" "$work/signed.zip"
 mv "$work/signed.zip" "$1"
+mv "$work/signed.dmg" "${1%.zip}.dmg"
