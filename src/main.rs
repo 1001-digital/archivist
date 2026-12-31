@@ -24,6 +24,17 @@ fn key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.updates.status == updates::Status::Restarting {
         return true;
     }
+    if s.initial_sync_visible() {
+        match e.key {
+            Key::Escape | Key::Enter => {
+                s.skip_initial_sync();
+                return true;
+            }
+            Key::Command('k' | 'f' | ',') => s.skip_initial_sync(),
+            Key::Command('q' | 'w') => {}
+            _ => return false,
+        }
+    }
     match e.key {
         Key::Command('q') => tx.quit(),
         Key::Command('w') => tx.close_window(),
@@ -91,6 +102,9 @@ fn tray(h: rune::AppHandle<State>) -> Option<Tray> {
         TrayEvent::Menu(k) => {
             h.update(move |s, tx| {
                 if s.updates.status != updates::Status::Restarting && s.panel == Panel::None {
+                    if k != "open" && s.initial_sync_visible() {
+                        s.skip_initial_sync();
+                    }
                     if k == "jobs" {
                         s.goto(Tab::Activity);
                     } else if k == "updates" {
@@ -116,6 +130,38 @@ fn profile_dir() -> PathBuf {
                 .to_owned()
         })
 }
+#[cfg(feature = "snapshots")]
+fn sample_sync(s: &mut State, stage: app::SyncStage, background: bool) {
+    if !matches!(stage, app::SyncStage::Finding) {
+        s.sample();
+        s.sync_previews = s
+            .lib
+            .items
+            .iter()
+            .map(|e| e.work.preview().to_owned())
+            .collect();
+        let address = "0x000000000000000000000000000000000000000a".to_string();
+        s.lib.active_account = address.clone();
+        s.lib.sources.push(library::Source {
+            title: "studio.eth".into(),
+            address: address.clone(),
+            account: true,
+            multi: false,
+        });
+        s.lib
+            .accounts
+            .insert(address, s.lib.items.iter().map(|e| e.work.key()).collect());
+    }
+    s.tab = Tab::Collections;
+    s.importing = !matches!(stage, app::SyncStage::Ready { .. });
+    s.scan = s.importing.then(Default::default);
+    s.initial_sync = Some(app::InitialSync {
+        title: "studio.eth".into(),
+        background,
+        stage,
+    });
+}
+
 fn main() -> anyhow::Result<()> {
     let upgrading = std::env::var_os("RUNE_UPDATE_READY_FD").is_some();
     // SAFETY: scrub the inherited handoff descriptors before spawning any threads.
@@ -189,6 +235,9 @@ fn main() -> anyhow::Result<()> {
     };
     let appearance = [ColorScheme::System, ColorScheme::Light, ColorScheme::Dark]
         [lib.settings.theme.min(2) as usize];
+    rune::text::add_static_font(include_bytes!(
+        "../web/fonts/newsreader-latin-standard-normal.woff2"
+    ));
     let spec = AppSpec {
         min_size: Some((720., 580.)),
         setup: Some(State::setup),
@@ -215,6 +264,33 @@ fn main() -> anyhow::Result<()> {
             &[
                 ("gallery", |s: &mut State| s.tab = Tab::Gallery),
                 ("welcome", |s| s.tab = Tab::Collections),
+                #[cfg(feature = "snapshots")]
+                ("sync-finding", |s| {
+                    sample_sync(s, app::SyncStage::Finding, false)
+                }),
+                #[cfg(feature = "snapshots")]
+                ("sync-early", |s| {
+                    sample_sync(s, app::SyncStage::Finding, true)
+                }),
+                #[cfg(feature = "snapshots")]
+                ("sync", |s| {
+                    sample_sync(s, app::SyncStage::Reading { done: 6, total: 8 }, false)
+                }),
+                #[cfg(feature = "snapshots")]
+                ("sync-background", |s| {
+                    sample_sync(s, app::SyncStage::Reading { done: 6, total: 8 }, true)
+                }),
+                #[cfg(feature = "snapshots")]
+                ("sync-ready", |s| {
+                    sample_sync(
+                        s,
+                        app::SyncStage::Ready {
+                            collections: 6,
+                            artworks: 6,
+                        },
+                        false,
+                    )
+                }),
                 ("activity", |s| s.tab = Tab::Activity),
                 ("jobs", |s| {
                     s.sample();

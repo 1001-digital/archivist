@@ -22,7 +22,7 @@ When updating dependencies, review license changes and nested assets as well as 
 - [Lucide](https://lucide.dev/license) icons carry the [Lucide and Feather notices](../assets/icons/LICENSE).
 - The package uses the [MIT option](../assets/kubo/LICENSE-MIT) for the unmodified [Kubo 0.43.2 executable](https://github.com/ipfs/kubo/releases/tag/v0.43.2). The pinned archive digests are in [scripts/kubo.sha256](../scripts/kubo.sha256).
 - [option-ext 0.2.0](https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate) is unmodified. Its MPL 2.0 license and source download link are included in `Rust-dependencies.txt`.
-- Website fonts are served separately. Their [OFL notices](../web/fonts) accompany the web assets.
+- The initial sync screen uses the website's bundled Newsreader font. Its [OFL notice](../web/fonts/newsreader-LICENSE.txt) ships in both desktop packages and web assets.
 
 ## Embedded 3D viewer
 

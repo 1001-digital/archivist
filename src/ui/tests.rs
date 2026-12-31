@@ -3,6 +3,7 @@ use crate::app::files::LocalPin;
 use crate::library::{Library, Source, Store};
 use rune::rune_json::Value;
 
+mod initial_sync;
 mod updates;
 
 fn app() -> Runtime<State> {

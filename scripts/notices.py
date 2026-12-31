@@ -12,6 +12,7 @@ ASSETS = ROOT / "assets"
 LICENSES = {
     "Archivist.txt": ROOT / "LICENSE",
     "Rune.txt": ASSETS / "Rune-LICENSE",
+    "Newsreader.txt": ROOT / "web/fonts/newsreader-LICENSE.txt",
     "model-viewer.txt": ASSETS / "model-viewer/LICENSE",
     "model-viewer-third-party.txt": ASSETS / "model-viewer/THIRD_PARTY_NOTICES.txt",
     "lucide.txt": ASSETS / "icons/LICENSE",

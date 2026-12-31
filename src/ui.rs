@@ -8,8 +8,10 @@ use std::collections::{HashMap, HashSet};
 mod collections;
 mod dialogs;
 mod files;
+mod initial_sync;
 mod palette;
 mod stats;
+mod sync_art;
 #[cfg(test)]
 mod tests;
 mod updates;
@@ -495,7 +497,7 @@ fn header(s: &State, p: Style, w: f32, insets: ChromeInsets) -> El {
 fn notice_height(p: Style) -> f32 {
     p.k.text_size(13.).max(13.) * 2. + 22.
 }
-fn footer(s: &State, p: Style, summary: String) -> El {
+fn footer(s: &State, p: Style, summary: String, width: f32) -> El {
     let active = s.node.is_some() || (s.headless && !s.snap.pins.is_empty());
     let (status, indicator) = if !active {
         if s.notice.is_empty() {
@@ -522,29 +524,33 @@ fn footer(s: &State, p: Style, summary: String) -> El {
                 .child(p.label(status, 12., 400., p.muted)),
         )
         .child(if s.importing { el() } else { gap() })
-        .child(if s.importing {
-            row()
-                .center_y()
-                .gap(8.)
-                .grow(1.)
-                .min_w(0.)
-                .child(
-                    p.label(&s.progress, 12., 500., p.fg)
-                        .align(Align::End)
-                        .grow(1.)
-                        .min_w(0.)
-                        .truncate()
-                        .help(s.progress.clone()),
-                )
-                .child(small(p, "stop", "Stop", |s, _| s.cancel_scan()))
-        } else if s.copied.is_some() && s.panel == Panel::None {
-            copied(p)
-        } else {
-            p.label(summary, 12., 400., p.muted)
-                .truncate()
-                .min_w(0.)
-                .shrink()
-        })
+        .child(
+            if let Some(sync) = s.initial_sync.as_ref().filter(|_| s.importing) {
+                initial_sync::status(p, sync, width)
+            } else if s.importing {
+                row()
+                    .center_y()
+                    .gap(8.)
+                    .grow(1.)
+                    .min_w(0.)
+                    .child(
+                        p.label(&s.progress, 12., 500., p.fg)
+                            .align(Align::End)
+                            .grow(1.)
+                            .min_w(0.)
+                            .truncate()
+                            .help(s.progress.clone()),
+                    )
+                    .child(small(p, "stop", "Stop", |s, _| s.cancel_scan()))
+            } else if s.copied.is_some() && s.panel == Panel::None {
+                copied(p)
+            } else {
+                p.label(summary, 12., 400., p.muted)
+                    .truncate()
+                    .min_w(0.)
+                    .shrink()
+            },
+        )
 }
 fn copied(p: Style) -> El {
     p.label("Copied to clipboard", 13., 500., p.success)
@@ -1260,6 +1266,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.updates.status == crate::updates::Status::Restarting {
         return updates::restarting(p);
     }
+    if let Some(sync) = s.initial_sync.as_ref().filter(|_| s.initial_sync_visible()) {
+        return initial_sync::screen(s, p, cx, sync);
+    }
     let (w, h) = cx.window_size();
     let insets = cx.chrome_insets();
     let h = h - insets.top;
@@ -1363,7 +1372,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     root = root
         .child(content)
         .child(rule(p))
-        .child(footer(s, p, summary).key("status"));
+        .child(footer(s, p, summary, w).key("status"));
     if s.panel != Panel::None {
         dialogs::panel(s, p, w, h, insets, &mut layer);
     }

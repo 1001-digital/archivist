@@ -190,7 +190,7 @@ impl Store {
         )?;
         self.load_existing()
     }
-    fn load_existing(&self) -> Result<Library> {
+    pub(crate) fn load_existing(&self) -> Result<Library> {
         let raw: String = self
             .0
             .query_row("SELECT body FROM catalog WHERE id=1", [], |r| r.get(0))?;
