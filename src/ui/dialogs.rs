@@ -1185,7 +1185,7 @@ fn choose_local(s: &mut State, tx: &mut Tx, folder: bool) {
     s.pin_request += 1;
     let request = s.pin_request;
     let (kind, title) = if folder {
-        ("folder", "Choose a folder to pin")
+        ("folder", "Choose folders to pin")
     } else {
         ("file", "Choose files to pin")
     };
@@ -1225,9 +1225,7 @@ fn choose_local(s: &mut State, tx: &mut Tx, folder: bool) {
         }
     };
     if folder {
-        tx.open_folder(options, move |s, result, tx| {
-            selected(s, result.map(|path| path.map(|p| vec![p])), tx)
-        })
+        tx.open_folders(options, selected)
     } else {
         tx.open_files(options, selected)
     }
@@ -1348,7 +1346,7 @@ fn local_pin(s: &State, p: Style, pin: &LocalPin) -> El {
 fn pin(s: &State, p: Style) -> El {
     let picker = |folder| {
         let (key, label, symbol) = if folder {
-            ("choose-folder", "Choose folder…", "folder")
+            ("choose-folder", "Choose folders…", "folder")
         } else {
             ("choose-file", "Choose files…", "file")
         };

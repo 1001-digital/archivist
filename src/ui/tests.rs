@@ -272,8 +272,9 @@ fn local_pin_uses_native_pickers_and_waits_for_confirmation() {
     assert_eq!(focused(&rt).as_deref(), Some("choose-file"));
     rt.click("choose-folder");
     assert_eq!(rt.file_dialog().unwrap().0, FileDialogKind::Folder);
-    assert!(!rt.file_dialog_multiple());
-    rt.resolve_file_dialog(Some("/tmp/art".into())).unwrap();
+    assert!(rt.file_dialog_multiple());
+    rt.resolve_file_dialog_files(Some(vec!["/tmp/art".into()]))
+        .unwrap();
     rt.frame(0.);
     let pin = rt.state.local_pin.as_ref().unwrap();
     assert_eq!(pin.items, [("/tmp/art".into(), true)]);
@@ -288,34 +289,36 @@ fn local_pin_uses_native_pickers_and_waits_for_confirmation() {
 }
 
 #[test]
-fn local_pin_reviews_all_picked_files_before_pinning() {
+fn local_pin_reviews_picked_files_or_folders_before_pinning() {
     let mut rt = app();
     rt.click("Files");
     rt.click("pin");
-    focus(&mut rt, "choose-file");
-    key(&mut rt, Key::Enter);
-    rt.resolve_file_dialog_files(Some(vec![
-        "/tmp/Print.jpg".into(),
-        "/tmp/Artwork.png".into(),
-        "/tmp/Print.jpg".into(),
-    ]))
-    .unwrap();
-    rt.frame(0.);
-    let tree = rt.accessibility_json();
-    let name = |id: &str| find(&tree, id).unwrap()["name"].as_str().unwrap();
-    assert_eq!(name("pin-name-0"), "Print.jpg");
-    assert_eq!(name("pin-name-1"), "Artwork.png");
-    assert!(name("pin-disclosure").contains("IPFS is public"));
-    assert_eq!(name("pin-local"), "Pin 2 items");
-    assert_eq!(name("change-pin"), "Back");
-    assert!(rt.state.scan.is_none());
-    assert_eq!(focused(&rt).as_deref(), Some("change-pin"));
-    key(&mut rt, Key::Tab);
-    assert_eq!(focused(&rt).as_deref(), Some("pin-local"));
-    focus(&mut rt, "change-pin");
-    key(&mut rt, Key::Enter);
-    assert!(rt.state.local_pin.is_none() && rt.state.scan.is_none());
-    assert_eq!(focused(&rt).as_deref(), Some("choose-file"));
+    for (picker, first, second, folder) in [
+        ("choose-file", "Print.jpg", "Artwork.png", false),
+        ("choose-folder", "Studio archive", "Editions", true),
+    ] {
+        focus(&mut rt, picker);
+        key(&mut rt, Key::Enter);
+        let paths = [first, second, first].map(|name| std::path::Path::new("/tmp").join(name));
+        rt.resolve_file_dialog_files(Some(paths.into())).unwrap();
+        rt.frame(0.);
+        let tree = rt.accessibility_json();
+        let name = |id: &str| find(&tree, id).unwrap()["name"].as_str().unwrap();
+        assert_eq!(name("pin-name-0"), first);
+        assert_eq!(name("pin-name-1"), second);
+        assert!(name("pin-disclosure").contains("IPFS is public"));
+        assert_eq!(name("pin-disclosure").contains("nested files"), folder);
+        assert_eq!(name("pin-local"), "Pin 2 items");
+        assert_eq!(name("change-pin"), "Back");
+        assert!(rt.state.scan.is_none());
+        assert_eq!(focused(&rt).as_deref(), Some("change-pin"));
+        key(&mut rt, Key::Tab);
+        assert_eq!(focused(&rt).as_deref(), Some("pin-local"));
+        focus(&mut rt, "change-pin");
+        key(&mut rt, Key::Enter);
+        assert!(rt.state.local_pin.is_none() && rt.state.scan.is_none());
+        assert_eq!(focused(&rt).as_deref(), Some(picker));
+    }
 }
 
 #[test]

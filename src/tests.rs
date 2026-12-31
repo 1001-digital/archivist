@@ -247,8 +247,7 @@ fn pin_local_from_files() -> anyhow::Result<()> {
     rt.click("Files");
     rt.click("start-pin");
     rt.click("choose-folder");
-    rt.resolve_file_dialog(Some(home.path().to_owned()))
-        .unwrap();
+    rt.resolve_file_dialog_files(Some(vec![home.path().to_owned()]))?;
     rt.frame(0.);
     rt.click("pin-local");
     wait_for_io(&mut rt);
@@ -295,24 +294,38 @@ fn pin_local_from_files() -> anyhow::Result<()> {
     rt.resolve_file_dialog_files(Some(vec![file]))?;
     confirm(&mut rt, "My file.json", 2);
 
+    let prints = home.path().join("Prints");
+    fs::create_dir_all(prints.join("Small"))?;
+    fs::write(prints.join("Small/edition.txt"), "First edition")?;
     rt.click("pin");
     rt.click("choose-folder");
-    rt.resolve_file_dialog(Some(folder.clone()))?;
-    confirm(&mut rt, "My folder", 3);
+    assert!(rt.file_dialog_multiple());
+    rt.resolve_file_dialog_files(Some(vec![folder.clone(), prints.clone()]))?;
+    rt.frame(0.);
+    assert_eq!(rt.state.db.load()?.items.len(), 2);
+    confirm(&mut rt, "Prints", 4);
     fs::remove_dir_all(&folder)?;
+    fs::remove_dir_all(prints)?;
     fs::remove_file(notes)?;
     let lib = worker.db.load()?;
-    assert_eq!(lib.items.len(), 3);
+    assert_eq!(lib.items.len(), 4);
     assert!(!serde_json::to_string(&lib)?.contains(&*home.path().to_string_lossy()));
     worker.reconcile(&lib, 0, |_| {})?;
     assert!(lib.items.iter().all(|e| worker.snap.ready(&e.work)));
     let cid = &lib.items[0].work.image;
     let notes_cid = &lib.items[1].work.image;
     let dir = &lib.items[2].work.image;
+    let prints_cid = &lib.items[3].work.image;
     assert_eq!(worker.snap.files[cid].name, "My file.json");
     assert_eq!(daemon.node.cat(cid, 32)?, br#"{"test":1}"#);
     assert_eq!(daemon.node.cat(notes_cid, 32)?, b"Edition notes");
     assert_eq!(daemon.node.list(dir)?[0].cid, *cid);
+    assert_eq!(
+        daemon
+            .node
+            .cat(&format!("{prints_cid}/Small/edition.txt"), 32)?,
+        b"First edition"
+    );
     drop(rt);
 
     let db = Store::open(&path)?;
@@ -336,6 +349,7 @@ fn pin_local_from_files() -> anyhow::Result<()> {
     worker.reconcile(&worker.db.load()?, 0, |_| {})?;
     let pins = daemon.node.pins()?;
     assert!(!pins.contains_key(dir));
+    assert_eq!(pins[prints_cid], lib.tag);
     assert_eq!(pins[cid], lib.tag);
     assert_eq!(pins[notes_cid], lib.tag);
     Ok(())
