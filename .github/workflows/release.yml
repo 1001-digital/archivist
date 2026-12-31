@@ -1,9 +1,13 @@
 name: Release Archivist
-run-name: ${{ github.event_name == 'push' && github.ref_name || 'Preview' }} · Archivist
+run-name: ${{ github.event_name == 'workflow_dispatch' && 'Preview' || github.ref_type == 'tag' && github.ref_name || 'Warm caches' }} · Archivist
 
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    # Path filters apply to branch pushes only. Populate the default branch
+    # caches when build inputs change so future tags can restore them.
+    branches: [main]
+    paths: [Cargo.toml, Cargo.lock, '.cargo/**', .github/workflows/release.yml]
   workflow_dispatch:
     inputs:
       version:
@@ -16,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-release-${{ github.event_name }}
+  group: desktop-release-${{ github.event_name }}-${{ github.ref_type }}
   cancel-in-progress: false
 
 env:
@@ -38,7 +42,7 @@ jobs:
       - name: Validate the version before starting builds
         id: parse
         env:
-          TAG: ${{ inputs.version || github.ref_name }}
+          TAG: ${{ github.event_name == 'push' && github.ref_type == 'branch' && 'v0.0.0-preview.1' || inputs.version || github.ref_name }}
           PUBLISH: ${{ vars.ARCHIVIST_PUBLISH_STABLE }}
           TAG_PUSH: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
           PROTECTED: ${{ github.ref_protected }}
@@ -75,36 +79,27 @@ jobs:
           scripts/release/check-tag.sh --current
           python3 scripts/release/release.py check dist "docs/releases/$RELEASE_VERSION.txt"
 
-  build:
+  # Separate matrix jobs let each Mac start signing as soon as its build
+  # passes. Both Mac jobs and the Linux matrix use the same build steps.
+  build_macos_arm64:
     needs: version
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
+    strategy: &mac_arm64
       matrix:
         include:
           - platform: macos-arm64
             runner: macos-26
             extension: zip
-          - platform: macos-amd64
-            runner: macos-26-intel
-            extension: zip
-          - platform: linux-arm64
-            runner: ubuntu-24.04-arm
-            extension: tar.gz
-          - platform: linux-amd64
-            runner: ubuntu-24.04
-            extension: tar.gz
-    env:
-      CARGO_BUILD_JOBS: '2'
+    env: &build_env
       CARGO_TERM_COLOR: always
       RELEASE_VERSION: ${{ needs.version.outputs.number }}
       ARCHIVIST_UPDATE_PUBLIC_KEY: ${{ needs.version.outputs.official == 'true' && vars.ARCHIVIST_UPDATE_PUBLIC_KEY || '' }}
       ARCHIVIST_UPDATE_ORIGIN: ${{ needs.version.outputs.official == 'true' && vars.ARCHIVIST_UPDATE_ORIGIN || '' }}
       ARCHIVIST_MAC_TEAM_ID: ${{ needs.version.outputs.official == 'true' && vars.ARCHIVIST_MAC_TEAM_ID || '' }}
       ARCHIVE: archivist-${{ matrix.platform }}.${{ matrix.extension }}
-    steps:
+    steps: &build_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -129,6 +124,13 @@ jobs:
           rustc --version
           scripts/kubo.sh
           echo "ARCHIVIST_KUBO=$PWD/.build/kubo/ipfs" >> "$GITHUB_ENV"
+
+      - name: Restore compiled Rust dependencies
+        id: rust_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: archivist-release-v1-${{ matrix.runner }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config*') }}
+          path: target/release
 
       - name: Run unit tests and offline Kubo integration tests
         run: cargo test --release --locked -- --include-ignored --skip example_metadata
@@ -191,25 +193,62 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-  notarize:
-    name: Developer ID and notarization for ${{ matrix.platform }}
-    needs: [version, build]
-    if: needs.version.outputs.official == 'true'
-    environment: archivist-mac-signing
+      # Only main writes shared caches. Drop the app, tests and native build
+      # outputs so every release embeds its own version and update settings.
+      - name: Remove Archivist from the cache
+        if: &save_cache github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true'
+        run: cargo clean --locked --release --package archivist
+      - name: Cache compiled Rust dependencies
+        if: *save_cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.rust_cache.outputs.cache-primary-key }}
+          path: target/release
+
+  build_macos_amd64:
+    needs: version
+    name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 65
+    timeout-minutes: 90
+    strategy: &mac_amd64
+      matrix:
+        include:
+          - platform: macos-amd64
+            runner: macos-26-intel
+            extension: zip
+    env: *build_env
+    steps: *build_steps
+
+  build_linux:
+    needs: version
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-arm64
-            runner: macos-26
-          - platform: macos-amd64
-            runner: macos-26-intel
-    env:
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            extension: tar.gz
+          - platform: linux-amd64
+            runner: ubuntu-24.04
+            extension: tar.gz
+    env: *build_env
+    steps: *build_steps
+
+  notarize_arm64:
+    name: Developer ID and notarization for ${{ matrix.platform }}
+    needs: [version, build_macos_arm64]
+    if: needs.version.outputs.official == 'true'
+    environment: archivist-mac-signing
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 65
+    strategy: *mac_arm64
+    env: &mac_signing_env
       ARCHIVE: archivist-${{ matrix.platform }}.zip
       RELEASE_VERSION: ${{ needs.version.outputs.number }}
-    steps:
+    steps: &mac_signing_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -247,9 +286,20 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  notarize_amd64:
+    name: Developer ID and notarization for ${{ matrix.platform }}
+    needs: [version, build_macos_amd64]
+    if: needs.version.outputs.official == 'true'
+    environment: archivist-mac-signing
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 65
+    strategy: *mac_amd64
+    env: *mac_signing_env
+    steps: *mac_signing_steps
+
   sign:
     name: Sign update metadata
-    needs: [version, build, notarize]
+    needs: [version, build_linux, notarize_arm64, notarize_amd64]
     if: needs.version.outputs.official == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -294,7 +344,7 @@ jobs:
 
   release:
     name: Publish verified packages and signed update feed
-    needs: [version, build, sign]
+    needs: [version, sign]
     if: needs.version.outputs.official == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 35

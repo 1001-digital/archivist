@@ -2,7 +2,13 @@
 
 The [release workflow](../.github/workflows/release.yml) turns a protected, SSH-signed tag on `main` into an immutable [GitHub Release](https://github.com/1001-digital/archivist/releases). GitHub hosts the archives. The [website Worker](website.md) serves the stable feed and downloads at `https://archivist.1001.digital`. Normal releases require no Cloudflare credentials or deployment.
 
-Use **Actions → Release Archivist → Run workflow** to test a version without publishing. Manual runs build and test all four targets with updates disabled and ad hoc macOS signatures. Never promote preview archives. Pushes to `main` run [checks](../.github/workflows/checks.yml) only.
+Use **Actions → Release Archivist → Run workflow** to test a version without publishing. Manual runs build and test all four targets with updates disabled and ad hoc macOS signatures. Never promote preview archives.
+
+## Speed up builds
+
+Pushes to `main` run [checks](../.github/workflows/checks.yml). Changes to `Cargo.toml`, `Cargo.lock`, `.cargo/` or the release workflow also trigger a preview to populate the four dependency caches. After a long gap, run a manual preview on `main` before tagging to refresh missing caches. A cache miss triggers a full build automatically.
+
+Only `main` saves [shared caches](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching). Each runner uses its own compiled dependencies keyed by Rust version, manifest, lockfile and Cargo configuration. Cargo uses its default parallelism. The workflow removes Archivist's build outputs before saving so each tag recompiles the app with its own release settings. Signing and publishing jobs never restore build caches.
 
 ## Configure the channel
 
@@ -55,7 +61,7 @@ The [tag check](../scripts/release/check-tag.sh) verifies the remote annotated t
 ## What Actions publishes
 
 1. Builders without signing keys test the app and bundled Kubo, check the Linux install and update layout, and test the staged macOS ZIPs. Every official build embeds the same version, run number, origin and public key.
-2. Separate macOS signing jobs validate the staged files, sign Kubo and the app with hardened runtime, notarize, staple and verify the resulting ZIPs. The isolated metadata signer then signs the final archives.
+2. Each Mac signing job starts as soon as its architecture's build passes. It validates the staged files, signs Kubo and the app with hardened runtime, notarizes, staples and verifies the resulting ZIP. The isolated metadata signer waits for both notarized ZIPs and both Linux builds before signing the final archives.
 3. The [publisher](../scripts/release/github-release.sh) verifies the signed candidate and compares it with GitHub's designated latest stable release if one exists. It uploads 11 files to a draft, downloads and compares every file, verifies signatures again and rechecks the tag. Only then does it publish the draft as latest and confirm immutability.
 4. The [live check](../scripts/release/release.py) retries the stable alias while GitHub catches up, then checks every versioned file against the build over HTTPS. Confirm the website offers all four installers and an older official app sees the expected update.
 
