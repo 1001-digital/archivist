@@ -1020,11 +1020,12 @@ fn refresh_options(s: &State, p: Style) -> El {
         .account_checks
         .get(&source.address)
         .filter(|check| check.checked_at > 0)
-        .and_then(|check| chrono::DateTime::from_timestamp(check.checked_at, 0))
+        .and_then(|check| jiff::Timestamp::from_second(check.checked_at).ok())
         .map(|date| {
             format!(
                 "Last checked {}",
-                date.with_timezone(&chrono::Local).format("%b %-d at %H:%M")
+                date.to_zoned_datetime(jiff::tz::TimeZone::system())
+                    .strftime("%b %-d at %H:%M")
             )
         })
         .unwrap_or_else(|| "No recent check".to_owned());

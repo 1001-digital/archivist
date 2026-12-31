@@ -1,5 +1,15 @@
 /target
+/scripts/release/target
 /.build
 /dist
 .DS_Store
 /.wrangler/
+__pycache__/
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+*.p8
+*.p12
+*.key
+*.seed

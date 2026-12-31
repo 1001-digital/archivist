@@ -112,7 +112,7 @@ impl Library {
             .enumerate()
             .map(|(i, e)| (e.work.key(), i))
             .collect();
-        let when = chrono::Utc::now().timestamp();
+        let when = jiff::Timestamp::now().as_second();
         for work in works {
             if self.removed.contains_key(work.contract()) {
                 continue;

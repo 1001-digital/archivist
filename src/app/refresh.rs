@@ -120,7 +120,7 @@ impl State {
         };
         if mode == Mode::Smart
             && let Some(addr) = &address
-            && fresh(&self.lib, addr, &saved, chrono::Utc::now().timestamp())
+            && fresh(&self.lib, addr, &saved, jiff::Timestamp::now().as_second())
         {
             if self.lib.active_account != *addr {
                 self.select_account(addr.clone());
@@ -200,7 +200,7 @@ impl State {
                     multi: false,
                 };
                 let complete = (total == 0).then(|| AccountCheck {
-                    checked_at: chrono::Utc::now().timestamp(),
+                    checked_at: jiff::Timestamp::now().as_second(),
                     uri_hashes: std::mem::take(&mut hashes),
                 });
                 let cancel = stop.clone();
@@ -261,7 +261,7 @@ impl State {
                             address,
                             AccountCheck {
                                 checked_at: if missing == 0 {
-                                    chrono::Utc::now().timestamp()
+                                    jiff::Timestamp::now().as_second()
                                 } else {
                                     0
                                 },
@@ -376,7 +376,8 @@ mod tests {
     fn account_refresh_opens_options_and_live_actions_bypass_cache() {
         let db = Store::open(std::path::Path::new(":memory:")).unwrap();
         let mut lib = account();
-        lib.account_checks.get_mut("owner").unwrap().checked_at = chrono::Utc::now().timestamp();
+        lib.account_checks.get_mut("owner").unwrap().checked_at =
+            jiff::Timestamp::now().as_second();
         let mut rt = crate::tests::library_ui(db, lib);
         rt.set_system_reduced_motion(true);
         for tab in [Tab::Collections, Tab::Gallery, Tab::Stats] {

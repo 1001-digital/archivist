@@ -155,7 +155,7 @@ impl State {
                     target = self.lib.items.len();
                     self.lib.items.push(Entry {
                         work: w,
-                        when: chrono::Utc::now().timestamp(),
+                        when: jiff::Timestamp::now().as_second(),
                         paused,
                     });
                 }

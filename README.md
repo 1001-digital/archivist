@@ -1,12 +1,14 @@
 # Archivist
 
-A native Ethereum art browser for macOS and Linux. Enter an Ethereum address or a simple `.eth` name to browse public ERC-721 and ERC-1155 holdings. No wallet connection, signature, or API key is required to get started.
+Preserve digital art on your own IPFS node. Archivist is an open-source desktop app for macOS and Linux. Enter an Ethereum address or a simple `.eth` name to browse public ERC-721 and ERC-1155 holdings and pin available IPFS files locally. No wallet connection, signature, or API key is required to get started.
 
 ![Collections view with generated sample art](docs/collections.png)
 
-Archivist is a separate app derived from [IPFS Desktop](https://github.com/1001-digital/ipfs-app/tree/cdd90c0). It has its own data directory, database, and [Kubo](https://github.com/ipfs/kubo) identity. The interface uses Rust and [Rune](https://github.com/anomalyco/rune). Artwork playback uses system WebKit.
+Archivist builds on 1001.digital’s earlier IPFS desktop app. It has its own data directory, database, and [Kubo](https://github.com/ipfs/kubo) identity. The interface uses Rust and [Rune](https://github.com/anomalyco/rune). Artwork playback uses system WebKit.
 
-[Website](https://archivist.1001.digital/) · [Website deployment](docs/website.md) · [Release guide](docs/release.md)
+[Downloads](https://archivist.1001.digital/#install) · [Website deployment](docs/website.md) · [Release guide](docs/release.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+Archivist’s original source code is available under the [MIT license](LICENSE). See the [artwork rights notice](ARTWORK.md) and [third-party notices](docs/third-party.md) for images, marks, fonts, and bundled dependencies.
 
 ## Browse
 
@@ -105,7 +107,7 @@ The Kubo script verifies a pinned release for macOS or Linux on arm64 or amd64. 
 
 Official macOS and per-user Linux installs support [signed Rune updates](docs/updates.md). In **Settings → Updates**, check manually or opt in to daily checks. Archivist asks before downloading and again before restarting. Older copies need one manual upgrade to an official build. Portable copies, development builds and internal previews require manual replacement.
 
-Public distribution is off by default. Local builds never contact the update service. See the [release guide](docs/release.md) for signing, private testing and publishing a stable channel.
+Local builds never contact the update service. Stable releases require a signed, protected version tag and trusted signing credentials. See the [release guide](docs/release.md).
 
 ```sh
 cargo fmt --check

@@ -171,8 +171,8 @@ fn bytes(v: u64) -> String {
     format!("{size:.1} {u}")
 }
 fn date(t: i64) -> String {
-    chrono::DateTime::from_timestamp(t, 0)
-        .map(|d| d.format("%b %-d, %Y").to_string())
+    jiff::Timestamp::from_second(t)
+        .map(|d| d.strftime("%b %-d, %Y").to_string())
         .unwrap_or_default()
 }
 fn icon(s: &State, key: &str, size: f32, c: Color) -> El {
