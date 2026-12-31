@@ -35,6 +35,33 @@ pub fn location(s: &str) -> &'static str {
     }
 }
 
+// Rune can decode BMPs and SVGs directly, but skips them inside SVG <image>
+// elements. Keep the original SVG for WebKit and unwrap only the thumbnail.
+pub fn embedded_thumbnail(url: &str, data: &[u8]) -> Option<Vec<u8>> {
+    if !crate::viewer::svg(data) {
+        return None;
+    }
+    let svg = std::str::from_utf8(data).ok()?;
+    let (_, body) = svg.split_once("<svg")?.1.split_once('>')?;
+    let image = body.trim_start().strip_prefix("<image ")?;
+    let (attrs, rest) = image.split_once("/>")?;
+    let (_, href) = attrs.split_once("href=")?;
+    let quote = href.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let (uri, _) = href[1..].split_once(quote)?;
+    if uri.starts_with("data:image/bmp;") && rest.trim() == "</svg>" {
+        let bmp = inline(uri, 16 << 20).ok()?;
+        return bmp.starts_with(b"BM").then_some(bmp);
+    }
+    // ENS cards put the domain's avatar behind their text and logo.
+    if url.starts_with("https://metadata.ens.domains/mainnet/registry/")
+        && uri.starts_with("data:image/")
+    {
+        let avatar = inline(uri, 16 << 20).ok()?;
+        return crate::viewer::image(&avatar).then_some(avatar);
+    }
+    None
+}
+
 pub fn inline(s: &str, limit: u64) -> Result<Vec<u8>> {
     let (tag, data) = s.split_once(',').context("Invalid data URI")?;
     ensure!(tag.starts_with("data:"), "Expected a data URI");
@@ -304,4 +331,28 @@ fn example_metadata_arweave() {
     let (body, url) = download(&path, 4096, 12).unwrap();
     assert_eq!(location(&url), "Arweave");
     assert_eq!(crate::viewer::mime("", &body), "image/png");
+}
+
+#[test]
+fn ens_thumbnail_only_uses_embedded_images_on_registry_cards() {
+    let url = "https://metadata.ens.domains/mainnet/registry/example.eth/image";
+    let card = br#"<svg><image href="data:image/svg+xml;base64,PHN2Zy8+"/></svg>"#;
+    assert_eq!(embedded_thumbnail(url, card).unwrap(), b"<svg/>");
+    assert!(embedded_thumbnail("https://example.org/image", card).is_none());
+    assert!(
+        embedded_thumbnail(url, br#"<svg><image href="https://example.org/"/></svg>"#).is_none()
+    );
+}
+
+#[test]
+fn bitmap_strip_thumbnail_decodes_without_dropping_other_layers() {
+    // Two pixels with an indexed grayscale palette, like Filmstrip.
+    let image = r#"<image width="2" height="1" href="data:image/bmp;base64,Qk1CAAAAAAAAAD4AAAAoAAAAAgAAAAEAAAABAAgAAAAAAAQAAAAAAAAAAAAAAAIAAAAAAAAAAAAAAP///wAAAQAA"/>"#;
+    let svg = format!("<svg>{image}</svg>");
+    let bmp = embedded_thumbnail("inline:test", svg.as_bytes()).unwrap();
+    assert!(crate::viewer::image(&bmp));
+    let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+    assert_eq!(cache.load_scaled(bmp, 400., 1.).wait().unwrap(), [2, 1]);
+    let layered = format!("<svg>{image}<path/></svg>");
+    assert!(embedded_thumbnail("inline:test", layered.as_bytes()).is_none());
 }

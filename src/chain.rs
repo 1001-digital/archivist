@@ -13,6 +13,10 @@ use sha3::{Digest, Keccak256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+const CHECKS: &str = "0x036721e5a769cc48b3189efbb9cce4471e8a48b1";
+const ENS_REGISTRAR: &str = "0x57f1887a8bf19b14fc0df6fd9b2acc9af147ea85";
+const ENS_COLLECTION: &str = "ENS";
+
 pub fn address(s: &str) -> bool {
     s.len() == 42 && s.starts_with("0x") && s[2..].bytes().all(|c| c.is_ascii_hexdigit())
 }
@@ -67,11 +71,20 @@ pub struct TokenId {
     pub multi: bool,
 }
 impl TokenId {
+    fn is_ens(&self) -> bool {
+        self.contract.eq_ignore_ascii_case(ENS_REGISTRAR)
+    }
     pub fn url(&self) -> String {
         format!(
             "https://evm.now/address/{}/read#{}:{}",
             self.contract,
-            if self.multi { "uri" } else { "tokenURI" },
+            if self.is_ens() {
+                "ownerOf"
+            } else if self.multi {
+                "uri"
+            } else {
+                "tokenURI"
+            },
             self.id
         )
     }
@@ -92,6 +105,17 @@ pub struct Work {
     pub fingerprint: String,
 }
 impl Work {
+    pub const WAITING_IPFS: &'static str = "Waiting for IPFS metadata";
+    pub fn issue_text(&self) -> &str {
+        match self.issue.as_str() {
+            "" => "No supported image or animation was found in the metadata.",
+            "Metadata unavailable. Refresh the account to retry." => {
+                "Metadata was unavailable on the last fetch."
+            }
+            reason => reason,
+        }
+    }
+
     pub fn location(&self) -> &str {
         self.asset_location(self.media())
     }
@@ -212,6 +236,9 @@ impl Chain {
         Ok(format!("0x{account:040x}"))
     }
     pub fn detect(&self, addr: &str) -> Result<Option<(String, bool)>> {
+        if addr.eq_ignore_ascii_case(ENS_REGISTRAR) {
+            return Ok(Some((ENS_COLLECTION.into(), false)));
+        }
         let code = self.rpc("eth_getCode", json!([addr, "latest"]))?;
         if code == "0x" {
             return Ok(None);
@@ -231,12 +258,26 @@ impl Chain {
             Ok(None)
         }
     }
+    pub fn indexed_uri_hashes(&self) -> HashMap<String, String> {
+        self.indexed_uris
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|((contract, id), uri)| (format!("{contract}:{id}"), hash(uri)))
+            .collect()
+    }
+
     pub fn collection_names(&self, tokens: &[TokenId]) -> Result<HashMap<String, String>> {
         let contracts = tokens
             .iter()
             .map(|t| t.contract.as_str())
             .collect::<BTreeSet<_>>();
         let mut names = self.indexed_names.lock().unwrap().clone();
+        for addr in &contracts {
+            if addr.eq_ignore_ascii_case(ENS_REGISTRAR) {
+                names.insert((*addr).into(), ENS_COLLECTION.into());
+            }
+        }
         let calls = contracts
             .into_iter()
             .filter(|addr| !names.contains_key(*addr))
@@ -259,8 +300,10 @@ impl Chain {
         Ok(names)
     }
     fn token_uris(&self, tokens: &[TokenId]) -> Result<Vec<Result<String>>> {
+        // The .eth registrar has no tokenURI. Only send ordinary tokens to RPC.
         let calls = tokens
             .iter()
+            .filter(|t| !t.is_ens())
             .map(|t| {
                 let id = U256::from_dec_str(&t.id).map_err(|_| anyhow!("Bad token ID"))?;
                 let sig = if t.multi {
@@ -271,10 +314,22 @@ impl Chain {
                 Ok((t.contract.as_str(), sig, format!("{id:064x}")))
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(self
-            .read_many(&calls)?
-            .into_iter()
-            .map(|r| r.and_then(decode_string))
+        let mut results = self.read_many(&calls)?.into_iter();
+        Ok(tokens
+            .iter()
+            .map(|t| {
+                if t.is_ens() {
+                    Ok(format!(
+                        "https://metadata.ens.domains/mainnet/{ENS_REGISTRAR}/{}",
+                        t.id
+                    ))
+                } else {
+                    results
+                        .next()
+                        .context("Missing token URI result")?
+                        .and_then(decode_string)
+                }
+            })
             .collect())
     }
     pub fn artworks(
@@ -309,6 +364,27 @@ impl Chain {
         }
         Ok(results)
     }
+    // Checks can still render an archived design when tokenURI reverts.
+    // svg() alone also accepts uninitialized IDs, so require a stored check.
+    fn checks_art(&self, t: &TokenId) -> Result<String> {
+        let id = U256::from_dec_str(&t.id).map_err(|_| anyhow!("Bad token ID"))?;
+        let arg = format!("{id:064x}");
+        let check = self.call(CHECKS, "getCheck(uint256)", &arg)?;
+        // The first 20 ABI words are StoredCheck, including the original seed and day.
+        ensure!(
+            check
+                .get(..20 * 32)
+                .is_some_and(|s| s.iter().any(|b| *b != 0)),
+            "Unknown Check"
+        );
+        let svg = self.string(CHECKS, "svg(uint256)", &arg)?;
+        ensure!(crate::viewer::svg(svg.as_bytes()), "Invalid Check artwork");
+        Ok(format!(
+            "data:image/svg+xml;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(svg)
+        ))
+    }
+
     fn fetch_work(
         &self,
         node: &Node,
@@ -319,13 +395,16 @@ impl Chain {
     ) -> Result<Work> {
         let mint = match uri {
             Ok(uri) if !uri.is_empty() => uri,
+            _ if t.contract.eq_ignore_ascii_case(CHECKS) => self
+                .checks_art(t)
+                .context("The contract could not return the archived Check.")?,
             _ => self
                 .indexed_uris
                 .lock()
                 .unwrap()
                 .get(&(t.contract.clone(), t.id.clone()))
                 .cloned()
-                .context("Token URI unavailable")?,
+                .context("The contract did not return a readable token URI.")?,
         };
         let mut w = match self.metadata(node, t, name, &mint, retry) {
             Ok(w) => w,
@@ -338,7 +417,7 @@ impl Chain {
                     return Err(e);
                 };
                 let mut w = Work::pending(t, name);
-                w.issue = "Waiting for IPFS metadata".into();
+                w.issue = Work::WAITING_IPFS.into();
                 w.paths.push(path);
                 w
             }
@@ -387,14 +466,13 @@ impl Chain {
                             continue;
                         }
                         let name = names.get(&t.contract).unwrap_or(&t.contract);
-                        let w = self
-                            .fetch_work(node, t, name, uri, false)
-                            .unwrap_or_else(|_| {
-                                let mut w = Work::pending(t, name);
-                                w.issue =
-                                    "Metadata unavailable. Refresh the account to retry.".into();
-                                w
-                            });
+                        let w =
+                            self.fetch_work(node, t, name, uri, false)
+                                .unwrap_or_else(|error| {
+                                    let mut w = Work::pending(t, name);
+                                    w.issue = error.to_string();
+                                    w
+                                });
                         if output.send(w).is_err() {
                             break;
                         }
@@ -453,13 +531,43 @@ impl Chain {
                 node.read("cat", &[("arg", &root)], 8 << 20, 12)?
             }
         } else if root.starts_with("data:") {
-            media::inline(&root, 8 << 20)?
+            media::inline(&root, 8 << 20)
+                .context("Embedded metadata is invalid or exceeds 8 MiB.")?
         } else {
-            let (body, effective) = media::download(&root, 8 << 20, if retry { 35 } else { 12 })?;
+            let (body, effective) = media::download(&root, 8 << 20, if retry { 35 } else { 12 })
+                .map_err(|error| {
+                    let reason = match error.downcast_ref::<ureq::Error>() {
+                        Some(ureq::Error::StatusCode(code)) => {
+                            format!("{location} metadata returned HTTP {code}.")
+                        }
+                        Some(ureq::Error::Timeout(_)) => {
+                            format!("{location} metadata request timed out.")
+                        }
+                        Some(ureq::Error::BodyExceedsLimit(_)) => {
+                            format!("{location} metadata exceeds 8 MiB.")
+                        }
+                        _ => format!("Could not download {location} metadata."),
+                    };
+                    error.context(reason)
+                })?;
             root = effective;
             body
         };
-        let mut w = parse_metadata(t, collection, root, location, bytes)?;
+        let ipfs = (location == "IPFS").then(|| root.clone());
+        let mut w = match parse_metadata(t, collection, root, location, bytes) {
+            Ok(w) => w,
+            Err(error) => {
+                let reason =
+                    format!("{location} data is neither readable JSON nor supported media.");
+                let Some(path) = ipfs else {
+                    return Err(error.context(reason));
+                };
+                let mut w = Work::pending(t, collection);
+                w.paths.push(path);
+                w.issue = reason;
+                w
+            }
+        };
         if self
             .flagged
             .lock()
@@ -796,8 +904,11 @@ impl Chain {
 pub fn recover_metadata(node: &Node, dir: &std::path::Path, old: &Work, cid: &str) -> Result<Work> {
     let path = old.paths.first().context("Missing IPFS path")?;
     let token = old.token.as_ref().context("Missing token")?;
-    let bytes = node.read("cat", &[("arg", cid), ("offline", "true")], 8 << 20, 12)?;
-    let mut w = parse_metadata(token, &old.collection, path.clone(), "IPFS", bytes)?;
+    let bytes = node
+        .read("cat", &[("arg", cid), ("offline", "true")], 8 << 20, 12)
+        .context("Could not read the pinned IPFS metadata within the 8 MiB limit.")?;
+    let mut w = parse_metadata(token, &old.collection, path.clone(), "IPFS", bytes)
+        .context("IPFS data is neither readable JSON nor supported media.")?;
     store_art(dir, &mut w);
     Ok(w)
 }
@@ -806,6 +917,7 @@ fn store_art(dir: &std::path::Path, w: &mut Work) {
     for uri in [&mut w.image, &mut w.animation] {
         if media::store_inline(dir, uri).is_err() {
             uri.clear();
+            w.issue = "Embedded media could not be decoded or saved locally.".into();
         }
     }
 }
@@ -817,9 +929,15 @@ fn parse_metadata(
     location: &str,
     bytes: Vec<u8>,
 ) -> Result<Work> {
-    let mut w = if let Ok(meta) =
+    let mut w = if let Ok(mut meta) =
         serde_json::from_slice::<Value>(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
     {
+        // The ENS service updates this timestamp on every request.
+        if t.is_ens()
+            && let Some(fields) = meta.as_object_mut()
+        {
+            fields.remove("last_request_date");
+        }
         work(
             t,
             collection,
@@ -919,8 +1037,23 @@ fn work(t: &TokenId, collection: &str, root: Option<String>, meta: &Value) -> Re
             .find_map(|k| meta[k].as_str().and_then(asset))
             .unwrap_or_default()
     };
-    let image = field(&["image", "image_data", "image_url", "thumbnail_url"]);
-    let animation = field(&["animation_url", "animation", "video", "model"]);
+    let images = ["image", "image_data", "image_url", "thumbnail_url"];
+    let animations = ["animation_url", "animation", "video", "model"];
+    let image = field(&images);
+    let animation = field(&animations);
+    let issue = if !image.is_empty() || !animation.is_empty() {
+        ""
+    } else if !meta.is_object() {
+        "Expected a JSON object for token metadata."
+    } else if images
+        .into_iter()
+        .chain(animations)
+        .any(|key| !meta[key].is_null())
+    {
+        "The image or animation reference is empty, invalid or unsupported."
+    } else {
+        "Metadata has no image or animation field."
+    };
     for media in [&image, &animation] {
         if media::location(media) == "IPFS" && seen.insert(media.clone()) {
             paths.push(media.clone())
@@ -973,7 +1106,7 @@ fn work(t: &TokenId, collection: &str, root: Option<String>, meta: &Value) -> Re
         animation,
         spam: spam.into(),
         origin: String::new(),
-        issue: String::new(),
+        issue: issue.into(),
         fingerprint,
     })
 }
@@ -985,6 +1118,69 @@ mod tests {
 
     const ROOT: &str = "QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn";
     const CONTRACT: &str = "0x036721e5a769cc48b3189efbb9cce4471e8a48b1";
+
+    #[test]
+    fn ens_metadata_ignores_request_time_but_tracks_changes() {
+        let c = Chain::new(String::new(), String::new());
+        let t = TokenId {
+            contract: ENS_REGISTRAR.into(),
+            id: "42".into(),
+            multi: false,
+        };
+        let tokens = std::slice::from_ref(&t);
+        let names = c.collection_names(tokens).unwrap();
+        assert_eq!(names[ENS_REGISTRAR], "ENS");
+        let uri = c.token_uris(tokens).unwrap().pop().unwrap().unwrap();
+        let parse = |time: u64, name: &str| {
+            let data = json!({"name": name, "image":"https://metadata.ens.domains/mainnet/registry/example.eth/image", "last_request_date":time});
+            parse_metadata(
+                &t,
+                &names[ENS_REGISTRAR],
+                uri.clone(),
+                "Web",
+                serde_json::to_vec(&data).unwrap(),
+            )
+            .unwrap()
+        };
+        let first = parse(1, "example.eth");
+        assert_eq!(first.title, "example.eth");
+        assert!(!first.image.is_empty());
+        assert_eq!(first.fingerprint, parse(2, "example.eth").fingerprint);
+        assert_ne!(first.fingerprint, parse(2, "changed.eth").fingerprint);
+    }
+
+    #[test]
+    fn checks_fallback_requires_stored_art() {
+        let t = TokenId {
+            contract: CHECKS.into(),
+            id: "7".into(),
+            multi: false,
+        };
+        let empty = mock_rpc(|_| json!(format!("0x{}", "00".repeat(640))));
+        assert!(empty.checks_art(&t).is_err());
+        let c = mock_rpc(|req| {
+            let data = req["params"][0]["data"].as_str().unwrap();
+            if data.starts_with("0x9db797f0") {
+                json!(format!("0x{}01", "00".repeat(639)))
+            } else {
+                assert!(data.starts_with("0x44b285db"));
+                json!(format!(
+                    "0x{}",
+                    hex::encode(ethabi::encode(&[ethabi::Token::String("<svg/>".into())]))
+                ))
+            }
+        });
+        let art = c
+            .fetch_work(
+                &Node(String::new()),
+                &t,
+                "Checks",
+                Err(anyhow!("reverted")),
+                false,
+            )
+            .unwrap();
+        assert_eq!(media::inline(&art.image, 1024).unwrap(), b"<svg/>");
+    }
 
     #[test]
     fn archived_metadata_keeps_related_assets() {
@@ -1015,6 +1211,128 @@ mod tests {
             TokenId { multi: false, ..t }.url(),
             format!("https://evm.now/address/{CONTRACT}/read#tokenURI:1")
         );
+    }
+
+    #[test]
+    fn metadata_reports_missing_and_unusable_media_separately() {
+        let t = TokenId {
+            contract: CONTRACT.into(),
+            id: "1".into(),
+            multi: false,
+        };
+        let missing = work(&t, "Test", None, &json!({"name":"No media"})).unwrap();
+        assert!(missing.issue.contains("no image"));
+        let invalid = work(&t, "Test", None, &json!({"image":123})).unwrap();
+        assert!(invalid.issue.contains("invalid"));
+        let chain = Chain::new(String::new(), String::new());
+        let err = chain
+            .fetch_work(
+                &Node(String::new()),
+                &t,
+                "Test",
+                Ok("data:application/json,not-json".into()),
+                false,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("readable JSON"));
+    }
+
+    #[test]
+    fn retry_actions_fetch_only_broken_tokens_and_keep_saved_versions() {
+        use crate::{
+            app::{Stat, Tab},
+            library::{Library, Store},
+            tests::library_ui,
+        };
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let rpc = mock_rpc(move |req| {
+            if req["method"] == "eth_chainId" {
+                return json!("0x1");
+            }
+            let id = req["params"][0]["data"].as_str().unwrap();
+            recorded.lock().unwrap().push(id[id.len() - 2..].to_owned());
+            let uri = if id.ends_with("2a") {
+                r#"data:application/json,{"image":"https://example.org/fixed.png"}"#
+            } else if id.ends_with("2b") {
+                "data:application/json,{}"
+            } else {
+                panic!("Unexpected retry {id}")
+            };
+            json!(format!(
+                "0x{}",
+                hex::encode(ethabi::encode(&[ethabi::Token::String(uri.into())]))
+            ))
+        });
+        let db = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let mut rt = library_ui(db, Library::default());
+        rt.set_system_reduced_motion(true);
+        rt.update(|s, _| {
+            s.sample();
+            s.lib.settings.rpc = rpc.url;
+            s.node = Some(Node(String::new()));
+            for e in s.lib.items.iter_mut().take(3) {
+                e.work.image.clear();
+                e.work.issue = "Old failure".into();
+            }
+            s.lib.items[1].work.fingerprint.clear();
+            s.lib.items[2].work.fingerprint.clear();
+            s.lib.items[2].work.issue = Work::WAITING_IPFS.into();
+            s.goto(Tab::Stats);
+        });
+        let wait = |rt: &mut rune::Runtime<crate::app::State>| {
+            let start = std::time::Instant::now();
+            while rt.state.importing && start.elapsed().as_secs() < 5 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                rt.frame(0.);
+            }
+            assert!(!rt.state.importing, "{}", rt.state.progress);
+        };
+        rt.frame(0.);
+        assert!(rt.presented("retry-broken").is_some());
+        rt.click("stats-Broken");
+        rt.click("retry-work-1");
+        wait(&mut rt);
+        assert!(
+            rt.state.lib.items[1].work.issue.contains("no image"),
+            "{}",
+            rt.state.notice
+        );
+        assert_eq!(rt.state.lib.items[0].work.issue, "Old failure");
+        rt.click("art-1");
+        rt.click("retry-current");
+        wait(&mut rt);
+        assert_eq!(rt.state.lib.items.len(), 6);
+        rt.click("back");
+        rt.click("to-stats");
+        calls.lock().unwrap().clear();
+        let reason = rt.state.lib.items[1].work.issue_text().to_owned();
+        rt.click(&format!("retry-reason-{reason}"));
+        wait(&mut rt);
+        assert!(rt.state.tab == Tab::Stats);
+        assert!(rt.state.broken_reason.is_none());
+        assert_eq!(*calls.lock().unwrap(), ["2b"]);
+        assert_eq!(rt.state.lib.items[0].work.issue, "Old failure");
+        rt.click("reason-Old failure");
+        assert_eq!(rt.state.gallery().len(), 1);
+        calls.lock().unwrap().clear();
+        rt.click("retry-broken");
+        wait(&mut rt);
+        assert_eq!(*calls.lock().unwrap(), ["2a"]);
+        assert!(rt.state.gallery().is_empty());
+        rt.click("empty-stats");
+        assert!(rt.presented("reason-Old failure").is_none());
+        rt.click("stats-Broken");
+        rt.click("retry-broken");
+        wait(&mut rt);
+        assert!(rt.state.stat == Some(Stat::Broken));
+        assert_eq!(rt.state.gallery().len(), 1, "{}", rt.state.notice);
+        assert_eq!(rt.state.lib.items.len(), 7);
+        assert_eq!(
+            rt.state.lib.items[6].work.image,
+            "https://example.org/fixed.png"
+        );
+        assert_eq!(rt.state.lib.items[2].work.issue, Work::WAITING_IPFS);
     }
 
     fn mock_rpc(handler: impl Fn(Value) -> Value + Send + 'static) -> Chain {
@@ -1176,17 +1494,30 @@ mod tests {
                 hex::encode(ethabi::encode(&[Token::Array(outputs)]))
             ))
         });
-        let tokens = (0..4)
+        let mut tokens = (0..4)
             .map(|i| TokenId {
                 contract: CONTRACT.into(),
                 id: i.to_string(),
                 multi: i % 2 == 0,
             })
             .collect::<Vec<_>>();
+        tokens.insert(
+            1,
+            TokenId {
+                contract: ENS_REGISTRAR.into(),
+                id: "42".into(),
+                multi: false,
+            },
+        );
         let results = chain.token_uris(&tokens).unwrap();
         assert_eq!(results[0].as_deref().unwrap(), "uri-0");
-        assert!(results[2].is_err());
-        assert_eq!(results[3].as_deref().unwrap(), "uri-3");
+        assert_eq!(
+            results[1].as_deref().unwrap(),
+            format!("https://metadata.ens.domains/mainnet/{ENS_REGISTRAR}/42")
+        );
+        assert_eq!(results[2].as_deref().unwrap(), "uri-1");
+        assert!(results[3].is_err());
+        assert_eq!(results[4].as_deref().unwrap(), "uri-3");
     }
 
     #[test]

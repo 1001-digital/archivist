@@ -18,7 +18,7 @@ pub fn image(b: &[u8]) -> bool {
     // Rune decodes these thumbnails. AVIF playback uses system WebKit.
     matches!(
         mime("", b),
-        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/svg+xml"
+        "image/png" | "image/bmp" | "image/jpeg" | "image/gif" | "image/webp" | "image/svg+xml"
     )
 }
 pub fn svg(b: &[u8]) -> bool {
@@ -46,6 +46,9 @@ pub fn svg(b: &[u8]) -> bool {
 pub fn mime(name: &str, b: &[u8]) -> &'static str {
     if b.starts_with(b"\x89PNG\r\n\x1a\n") {
         return "image/png";
+    }
+    if b.starts_with(b"BM") && b.len() >= 26 && b[6..10] == [0; 4] {
+        return "image/bmp";
     }
     if b.starts_with(&[255, 216, 255]) {
         return "image/jpeg";

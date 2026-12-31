@@ -13,7 +13,11 @@ Open **Archivist.app** on macOS. Local builds are ad hoc signed and unnotarized.
 1. Enter an address or ENS name and choose **Browse**. Collections appear as the account is indexed. The status bar shows progress and lets you stop the scan. Use **+** or the primary shortcut modifier with N to add another account.
 2. Choose a collection to open its gallery. The **Gallery** tab shows all visible works for the selected account. Use the magnifier to search by title, collection, token ID, contract or resolved CID.
 3. Open an artwork and use the arrows to step through the gallery. If a token includes both an image and an animation, you can switch between them. The viewer can pop out into a separate window. Escape takes you back.
-4. Use the account menu to switch accounts or see the complete archive. Refresh a saved account to update ownership, retry unavailable metadata and discover new versions. The archive retains previously saved works after a sale. Refresh checks the originally resolved address. Enter the ENS name again to resolve its current owner.
+4. Use the account menu to switch accounts or see the complete archive. Refresh a saved account to update ownership and retry unavailable metadata. The archive retains previously saved works after a sale. Refresh checks the originally resolved address. Enter the ENS name again to resolve its current owner.
+
+**Refresh account** reuses a complete account check for five minutes, including after a restart. After that it checks ownership and fetches metadata for new or incomplete works and tokens whose indexed URI changed. The first check of an older library uses saved artwork and records the current indexed URIs for future comparisons.
+
+Open **Refresh options** with the arrow beside Refresh in Stats or Collections. **Check now** skips the five-minute wait. **Force refresh** also rereads metadata for every included token. Use it for changes behind the same URL or when the index has no URI. These actions cover the account regardless of search filters. Removed collections stay excluded.
 
 The menu beside a collection applies across all saved accounts. Collections are identified by contract address, including when names match.
 
@@ -31,6 +35,10 @@ The menu beside a collection applies across all saved accounts. Collections are 
 
 Archivist reads token metadata for the whole account. An item without readable media stays in its collection. A mixed-source token can have web playback and local IPFS pins. Arweave and web media need their hosts to be available. They are never submitted to Kubo as CIDs. An IPFS pin does not guarantee offline playback of every external dependency.
 
+**Stats** counts the latest visible version of each token for the selected account and search. Each work counts once by primary media source (animation first, then image). Broken means metadata was unavailable or unreadable, or it contained no supported media. Pending includes unresolved tokens and IPFS metadata still waiting to load. Stats uses saved data and does not test live links. Select a summary count or source bar to browse matching works. Select a count in a collection row to narrow the results to that collection. Use **Clear** to remove the category filter or **Stats** to return to the breakdown.
+
+**Broken** shows the last known reason on each card. In **Stats → Broken by reason**, choose **Retry** beside a reason to retry that group across all pages. Select the reason itself to inspect the works first. A work leaves that group when it recovers or its reported reason changes. Choose **Retry metadata** on a card or in the viewer to fetch that token again. **Retry all broken** on Stats or in a Broken gallery includes all pages within the current account, search and collection filters. Retries use the contract’s current token URI and do not rescan ownership. Stop a running batch from the status bar. Completed batches are saved.
+
 **Activity** lists only works with IPFS jobs. Use it to pause, resume, retry, or remove an entry. **Files** lists local files, directories and independent pins. Inspect JSON, copy CIDs or save a file to Downloads. The pin control in Files also accepts a contract address for a manual import, including decimal token IDs and ranges. Manual imports have a review step.
 
 The bundled node runs on loopback. An optional additional Kubo API such as `http://127.0.0.1:5001` can be set in **… → Settings**. Managed pins sync between connected nodes. The worker retries unavailable files, repairs missing managed pins and preserves unrelated pins. Closing the window keeps the node running when the tray is available. Quit Archivist to stop the bundled node.
@@ -39,10 +47,10 @@ Use **Settings → Open data folder** to find `library.sqlite`, the `inline/` ca
 
 ## Network and coverage
 
-- Account discovery uses the paginated EVM.NOW index, with a fallback to transfer logs and ownership checks. Ethereum calls use the configured mainnet RPC, initially `https://ethereum-rpc.publicnode.com`. Providers may restrict historical queries. Index coverage, contract support, missing transfer events, unavailable hosts and peer availability can affect results. ENS support covers simple ASCII `.eth` names with onchain address resolution.
+- Account discovery uses the paginated EVM.NOW index, with a fallback to transfer logs and ownership checks. Ethereum calls use the configured mainnet RPC, initially `https://ethereum-rpc.publicnode.com`. Providers may restrict historical queries. Index coverage, contract support, missing transfer events, unavailable hosts and peer availability can affect results. Account lookup supports simple ASCII `.eth` names with onchain address resolution. For NFTs held directly on the ENS .eth registrar, Archivist loads names and artwork from `metadata.ens.domains`.
 - EVM.NOW and your RPC provider receive lookup requests. Metadata and media hosts can see your IP address. IPFS peers may observe requests and retrieve pinned content. Account imports include unsolicited tokens. Treat artwork and links as untrusted.
 - Web downloads use standard ports, validate each redirect and filter non-public socket addresses. Executable art runs in an ephemeral WebKit view on a private loopback origin. Scripts cannot load external resources by default. Allowing HTTPS restarts the current work for that session. Playback settings are separate from discovery and fetching the primary media.
-- Metadata reads are limited to 8 MiB, thumbnails to 16 MiB and web playback to 128 MiB. IPFS supports byte-range playback of large media. HTML and companion files are limited to 64 MiB each. Image, audio, video and WebGL support depend on the platform. Pure Wayland uses a separate GTK artwork window.
+- Metadata reads are limited to 8 MiB, thumbnails to 16 MiB and web playback to 128 MiB. On macOS, the app can also make previews from local IPFS PNGs up to 160 MiB and 64 megapixels, and MP4s up to 32 MiB. IPFS supports byte-range playback of large media. HTML and companion files are limited to 64 MiB each. Image, audio, video and WebGL support depend on the platform. Pure Wayland uses a separate GTK artwork window.
 
 ## Build and verify
 

@@ -7,7 +7,7 @@ use crate::{
 };
 use std::sync::Arc;
 
-fn library_ui(db: Store, lib: Library) -> rune::Runtime<State> {
+pub(crate) fn library_ui(db: Store, lib: Library) -> rune::Runtime<State> {
     library_view(db, lib, ui::view)
 }
 
@@ -35,7 +35,7 @@ fn navigation_fades_only_the_incoming_pane() {
     });
     rt.frame(0.);
     let fixed = [
-        "desktop", "toolbar", "Files", "Gallery", "Activity", "status",
+        "desktop", "toolbar", "Files", "Gallery", "Activity", "Stats", "status",
     ];
     let baseline = fixed.map(|key| rt.presented(key).unwrap());
     assert_eq!(rt.presented("files-list").unwrap().1, 1.);
@@ -44,11 +44,18 @@ fn navigation_fades_only_the_incoming_pane() {
         ("art-2", "art-info"),
         ("back", "gallery-grid"),
         ("Activity", "jobs"),
+        ("Stats", "stats-list"),
         ("Files", "files-list"),
     ] {
         rt.click(button);
         // Rune includes any still-visible exiting nodes in presented().
-        for key in ["files-list", "gallery-grid", "art-info", "jobs"] {
+        for key in [
+            "files-list",
+            "gallery-grid",
+            "art-info",
+            "jobs",
+            "stats-list",
+        ] {
             if key != destination {
                 assert!(rt.presented(key).is_none(), "{key} visible after {button}");
             }

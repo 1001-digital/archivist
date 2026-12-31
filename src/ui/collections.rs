@@ -61,11 +61,7 @@ fn welcome(s: &State, p: Style) -> El {
 }
 
 pub(super) fn accounts(s: &State, p: Style) -> El {
-    let account = s
-        .lib
-        .sources
-        .iter()
-        .find(|src| src.account && src.address == s.lib.active_account);
+    let account = s.active_source();
     let name = account.map_or_else(|| "All accounts".into(), |src| short(&src.title));
     let mut r = row().center_y().gap(8.).child(
         press(p, "sources", "Choose account", open(Panel::Sources))
@@ -76,14 +72,33 @@ pub(super) fn accounts(s: &State, p: Style) -> El {
     if let Some(src) = account.cloned()
         && s.scan.is_none()
     {
-        r = r.child(glyph(
-            s,
-            p,
-            "refresh-cw",
-            "refresh-account",
-            "Refresh account",
-            move |s, _| s.refresh(src.clone()),
-        ));
+        r = r.child(
+            row()
+                .center_y()
+                .child(
+                    glyph(
+                        s,
+                        p,
+                        "refresh-cw",
+                        "refresh-account",
+                        "Refresh account",
+                        move |s, _| s.refresh(src.clone()),
+                    )
+                    .help("Refresh account · Reuse saved artwork".to_owned()),
+                )
+                .child(
+                    press(
+                        p,
+                        "refresh-options",
+                        "Refresh options",
+                        open(Panel::Refresh),
+                    )
+                    .help("Refresh options".to_owned())
+                    .size(22., 34.)
+                    .center()
+                    .child(icon(s, "chevron-down", 14., p.muted)),
+                ),
+        );
     }
     r
 }

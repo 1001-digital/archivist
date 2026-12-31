@@ -46,7 +46,16 @@ impl Default for Settings {
     }
 }
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
+pub struct AccountCheck {
+    pub checked_at: i64,
+    // Digest only. Indexed token URIs may contain entire onchain artworks.
+    pub uri_hashes: HashMap<String, String>,
+}
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct Library {
+    #[serde(default)]
+    pub account_checks: HashMap<String, AccountCheck>,
     pub tag: String,
     pub items: Vec<Entry>,
     pub sources: Vec<Source>,
@@ -75,17 +84,6 @@ impl Library {
         self.sources.retain(|s| s.account || s.address != contract);
     }
     pub fn add(&mut self, works: Vec<Work>, source: Option<Source>, owned: BTreeSet<String>) {
-        let mut keys: HashSet<_> = self
-            .items
-            .iter()
-            .map(|e| (e.work.key(), e.work.fingerprint.clone()))
-            .collect();
-        let mut latest: HashMap<String, usize> = self
-            .items
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (e.work.key(), i))
-            .collect();
         if let Some(s) = source {
             if s.account {
                 self.accounts.insert(s.address.clone(), owned);
@@ -100,6 +98,20 @@ impl Library {
                 self.sources.push(s)
             }
         }
+        if works.is_empty() {
+            return;
+        }
+        let mut keys: HashSet<_> = self
+            .items
+            .iter()
+            .map(|e| (e.work.key(), e.work.fingerprint.clone()))
+            .collect();
+        let mut latest: HashMap<String, usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.work.key(), i))
+            .collect();
         let when = chrono::Utc::now().timestamp();
         for work in works {
             if self.removed.contains_key(work.contract()) {

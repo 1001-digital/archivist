@@ -8,6 +8,7 @@ mod preview;
 mod smoke;
 #[cfg(test)]
 mod tests;
+mod thumbnail;
 mod ui;
 mod viewer;
 use app::{Panel, State, Tab};
@@ -164,6 +165,36 @@ fn main() -> anyhow::Result<()> {
             &[
                 ("gallery", |s: &mut State| s.tab = Tab::Gallery),
                 ("activity", |s| s.tab = Tab::Activity),
+                ("broken", |s| {
+                    s.sample();
+                    s.stat = Some(app::Stat::Broken);
+                    for (entry, issue) in s.lib.items.iter_mut().rev().zip([
+                        "Metadata has no image or animation field.",
+                        "The contract did not return a readable token URI.",
+                        "Web metadata returned HTTP 404.",
+                    ]) {
+                        entry.work.image.clear();
+                        entry.work.issue = issue.into();
+                    }
+                }),
+                ("stats", |s| {
+                    s.sample();
+                    s.tab = Tab::Stats;
+                    for (entry, path) in s.lib.items.iter_mut().zip([
+                        "inline:sample",
+                        "https://arweave.net/sample",
+                        "https://example.org/sample",
+                        "",
+                        "",
+                        "",
+                    ]) {
+                        entry.work.image = path.into();
+                    }
+                    s.lib.items[3].work.issue = "Web metadata returned HTTP 404.".into();
+                    for entry in &mut s.lib.items[4..] {
+                        entry.work.issue = "Metadata has no image or animation field.".into();
+                    }
+                }),
                 ("files", |s| {
                     s.sample();
                     s.tab = Tab::Files

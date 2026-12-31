@@ -1,4 +1,6 @@
 mod collections;
+mod refresh;
+mod retries;
 use crate::{
     chain::{self, Chain, TokenId, Work},
     kubo::{self, Daemon, File, Node},
@@ -7,6 +9,8 @@ use crate::{
     viewer::Viewer,
 };
 use anyhow::{Result, ensure};
+pub use collections::Stat;
+pub use retries::RetryScope;
 use rune::{AppHandle, Image, ImageCache, SharedWindowSpec, TextEdit, Tx, Waker, WindowHandle};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -26,6 +30,7 @@ pub enum Tab {
     Files,
     Gallery,
     Activity,
+    Stats,
 }
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Panel {
@@ -36,6 +41,7 @@ pub enum Panel {
     Scope,
     Review,
     Sources,
+    Refresh,
     Remove,
     Detail,
     Html,
@@ -81,8 +87,9 @@ pub struct State {
     recovered: HashSet<String>,
     recovering: bool,
     pub collection_page: usize,
+    pub stats_page: usize,
     pub action_contract: String,
-    thumbnails: Option<Sender<(String, String, Node)>>,
+    thumbnails: Option<Sender<crate::thumbnail::Request>>,
     pub jobs_page: usize,
     pub remove_idx: Option<usize>,
     pub unsupported: HashSet<String>,
@@ -105,13 +112,15 @@ pub struct State {
     pub review: Review,
     pub scope: Option<Source>,
     pub filter: String,
+    pub stat: Option<Stat>,
+    pub broken_reason: Option<String>,
     pub page: usize,
     pub reverse: bool,
     pub view_idx: Option<usize>,
     pub file: Option<File>,
     pub folders: Vec<(File, Vec<File>)>,
     pub icons: HashMap<&'static str, Image>,
-    pub images: HashMap<String, Image>,
+    pub images: HashMap<String, crate::thumbnail::Thumbnail>,
     pub cache: Option<ImageCache>,
     pub player: Playback,
     pub file_player: Option<Playback>,
@@ -121,7 +130,7 @@ pub struct State {
     pub detached: Option<WindowHandle>,
     pub pop_idx: Option<usize>,
     pub waiting: HashSet<String>,
-    pub data: HashMap<String, Vec<u8>>,
+    pub data: HashMap<String, crate::thumbnail::Preview>,
     pub root: PathBuf,
     pub headless: bool,
     revision: Arc<AtomicU64>,
@@ -152,6 +161,7 @@ impl State {
             recovering: false,
             thumbnails: None,
             collection_page: 0,
+            stats_page: 0,
             action_contract: String::new(),
             jobs_page: 0,
             remove_idx: None,
@@ -177,6 +187,8 @@ impl State {
             review: Review::default(),
             scope: None,
             filter: String::new(),
+            stat: None,
+            broken_reason: None,
             page: 0,
             reverse: false,
             view_idx: None,
@@ -301,11 +313,15 @@ impl State {
         }
     }
     pub fn save(&mut self) {
+        self.persist(true);
+    }
+    fn persist(&mut self, reconcile: bool) {
         if self.headless {
             return;
         }
         match self.db.save(&self.lib) {
-            Ok(()) => self.retry(),
+            Ok(()) if reconcile => self.retry(),
+            Ok(()) => {}
             Err(e) => {
                 self.notice = e.to_string();
                 if let Ok(saved) = self.db.load() {
@@ -409,7 +425,10 @@ impl State {
                     k * (i + 3)
                 )
             }
-            self.data.insert(name.into(), (svg + "</svg>").into_bytes());
+            self.data.insert(
+                name.into(),
+                crate::thumbnail::Preview::Encoded((svg + "</svg>").into_bytes()),
+            );
             self.decode();
         }
     }
@@ -442,11 +461,18 @@ impl State {
             _ => {}
         }
     }
+    pub fn clear_stat(&mut self) {
+        self.stat = None;
+        self.broken_reason = None;
+    }
     pub fn goto(&mut self, t: Tab) {
         if self.panel == Panel::Pin {
             self.cancel_scan()
         }
-        if t == Tab::Collections {
+        if t != Tab::Gallery {
+            self.clear_stat();
+        }
+        if matches!(t, Tab::Collections | Tab::Stats) {
             self.filter.clear();
         }
         self.tab = t;
@@ -481,6 +507,8 @@ impl State {
             }
         } else if self.view_idx.is_some() {
             self.goto(Tab::Gallery)
+        } else if self.tab == Tab::Gallery && self.stat.is_some() {
+            self.goto(Tab::Stats)
         } else if self.tab == Tab::Gallery && !self.filter.is_empty() {
             self.goto(Tab::Collections)
         } else {
@@ -1088,6 +1116,13 @@ impl State {
                     && seen.insert(w.key())
                     && !self.lib.hidden.contains_key(w.contract())
                     && (self.filter.is_empty() || w.contract() == self.filter)
+                    && self.stat.is_none_or(|stat| {
+                        w.token.is_some() && (stat == Stat::All || Stat::classify(w) == stat)
+                    })
+                    && self
+                        .broken_reason
+                        .as_deref()
+                        .is_none_or(|reason| w.issue_text() == reason)
                     && (self.lib.active_account.is_empty()
                         || self
                             .lib
@@ -1203,7 +1238,7 @@ impl State {
                     }
                 }
             }
-            Tab::Activity => {}
+            Tab::Activity | Tab::Stats => {}
         }
         if self.images.len() > 180 {
             self.images.retain(|k, _| keys.contains(k))
@@ -1222,7 +1257,7 @@ impl State {
                 .snap
                 .files
                 .get(&k)
-                .is_some_and(|f| f.size > 16 << 20 || f.dir || f.json() || f.html())
+                .is_some_and(|f| !crate::thumbnail::eligible(f) || f.dir || f.json() || f.html())
             {
                 continue;
             }
@@ -1237,13 +1272,19 @@ impl State {
                 .unwrap_or_else(|| k.clone());
             let node = self.file_node(&cid).unwrap_or_else(|| n.clone());
             self.waiting.insert(k.clone());
-            requests.push((k, cid, node));
+            let large = self.snap.files.get(&k).is_some_and(|f| f.size > 16 << 20);
+            requests.push(crate::thumbnail::Request {
+                key: k,
+                cid,
+                node,
+                large,
+            });
         }
         if requests.is_empty() {
             return;
         }
         let queue = self.thumbnails.get_or_insert_with(|| {
-            let (send, recv) = mpsc::channel::<(String, String, Node)>();
+            let (send, recv) = mpsc::channel::<crate::thumbnail::Request>();
             let recv = Arc::new(Mutex::new(recv));
             for _ in 0..6 {
                 let h = self.h.clone();
@@ -1252,17 +1293,14 @@ impl State {
                 thread::spawn(move || {
                     loop {
                         let job = recv.lock().unwrap().recv();
-                        let Ok((k, cid, n)) = job else { break };
-                        let result = if crate::media::location(&k) == "IPFS" {
-                            n.read("cat", &[("arg", &cid)], 16 << 20, 12)
-                        } else {
-                            crate::media::read(&root, &k, 16 << 20)
-                        };
+                        let Ok(request) = job else { break };
+                        let result = request.load(&root).map(crate::thumbnail::Preview::prepare);
+                        let k = request.key;
                         h.update(move |s, _| {
                             s.waiting.remove(&k);
                             if let Ok(data) = result {
-                                if crate::viewer::image(&data) {
-                                    s.data.insert(k, data);
+                                if let Some(preview) = data {
+                                    s.data.insert(k, preview);
                                     s.decode();
                                 } else {
                                     s.unsupported.insert(k);
@@ -1281,11 +1319,7 @@ impl State {
     pub fn decode(&mut self) {
         if let Some(c) = &self.cache {
             for (k, v) in self.data.drain() {
-                let img = if crate::viewer::svg(&v) {
-                    c.svg(v, 400., 1.)
-                } else {
-                    c.load_scaled(v, 400., 1.)
-                };
+                let img = v.decode(c);
                 self.images.insert(k, img);
             }
         }

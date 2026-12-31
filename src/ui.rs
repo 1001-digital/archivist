@@ -1,5 +1,5 @@
 use crate::{
-    app::{Panel, State, Tab},
+    app::{Panel, RetryScope, Stat, State, Tab},
     chain::Work,
     kubo::File,
 };
@@ -7,6 +7,7 @@ use rune::*;
 use std::collections::{HashMap, HashSet};
 mod collections;
 mod dialogs;
+mod stats;
 
 pub const TITLEBAR_HEIGHT: f32 = 62.;
 const STATUS_HEIGHT: f32 = 43.;
@@ -190,7 +191,7 @@ fn header(s: &State, p: Style) -> El {
         .window_drag()
         .center_y()
         .px(17.)
-        .child(el().w(153.))
+        .child(el().w(126.))
         .child(gap());
     // Reserve room for the active weight so selecting a tab never shifts its neighbours.
     for (name, t, width) in [
@@ -198,6 +199,7 @@ fn header(s: &State, p: Style) -> El {
         ("Gallery", Tab::Gallery, 68.),
         ("Files", Tab::Files, 52.),
         ("Activity", Tab::Activity, 72.),
+        ("Stats", Tab::Stats, 52.),
     ] {
         let selected = t == s.tab;
         bar = bar.child(
@@ -210,6 +212,7 @@ fn header(s: &State, p: Style) -> El {
                     press(p, name, name, move |s, _| {
                         if t == Tab::Gallery {
                             s.filter.clear();
+                            s.clear_stat();
                             s.page = 0;
                         }
                         s.goto(t)
@@ -227,6 +230,7 @@ fn header(s: &State, p: Style) -> El {
                     el().h(2.)
                         .w(match t {
                             Tab::Files => 30.,
+                            Tab::Stats => 34.,
                             Tab::Collections => 74.,
                             _ => 49.,
                         })
@@ -236,7 +240,7 @@ fn header(s: &State, p: Style) -> El {
     }
     bar.child(gap()).child(
         row()
-            .w(153.)
+            .w(126.)
             .center_y()
             .gap(6.)
             .child(gap())
@@ -311,6 +315,7 @@ fn footer(s: &State, p: Style, summary: String) -> El {
                     s.query.clear();
                     s.page = 0;
                     s.collection_page = 0;
+                    s.stats_page = 0;
                     s.file_page = 0;
                     s.jobs_page = 0;
                     s.load_thumbs()
@@ -347,10 +352,19 @@ fn thumb(s: &State, p: Style, k: &str, size: f32, fill: bool) -> El {
         .radius(3.)
         .fill(p.soft)
         .border(1., p.fg.alpha(0.10));
-    if let Some(img) = s.images.get(k) {
+    if let Some(thumb) = s.images.get(k) {
+        let img = &thumb.image;
+        if let Some(grid) = thumb.grid {
+            let [w, h] = crate::thumbnail::pixel_size(grid, size);
+            return b.child(el().size(w, h).pixels_fit(img.pixels(), SurfaceFit::Fit));
+        }
+        // Preserve the full strip when a square crop would discard most of it.
+        let strip = img
+            .size()
+            .is_some_and(|[w, h]| w.max(h) > w.min(h).saturating_mul(2));
         b.pixels_fit(
             img.pixels(),
-            if fill {
+            if fill && !strip {
                 SurfaceFit::Fill
             } else {
                 SurfaceFit::Fit
@@ -541,6 +555,23 @@ fn files(s: &State, p: Style, width: f32) -> (El, String) {
         summary,
     )
 }
+fn broken(w: &Work) -> bool {
+    w.token.is_some() && w.media().is_empty() && Stat::classify(w) == Stat::Broken
+}
+
+fn retry_all(s: &State, p: Style, count: usize) -> El {
+    let action = if s.broken_reason.is_some() {
+        "Retry group"
+    } else {
+        "Retry all broken"
+    };
+    btn(p, "retry-broken", &format!("{action} ({count})"), |s, _| {
+        s.retry_broken(RetryScope::Visible)
+    })
+    .fill(p.soft)
+    .hover(p.line)
+}
+
 fn gallery(s: &State, p: Style, width: f32) -> (El, String) {
     let works = s.gallery();
     let total = works.len();
@@ -562,7 +593,30 @@ fn gallery(s: &State, p: Style, width: f32) -> (El, String) {
                 .h(48.)
                 .w_full()
                 .center_y()
-                .child(if s.filter.is_empty() {
+                .child(if let Some(stat) = s.stat {
+                    let title = if s.filter.is_empty() {
+                        stat.title().to_string()
+                    } else {
+                        format!("{}  ·  {}", stat.title(), s.lib.name(&s.filter))
+                    };
+                    row()
+                        .center_y()
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(8.)
+                        .child(
+                            press(p, "to-stats", "Back to Stats", |s, _| s.goto(Tab::Stats))
+                                .h(34.)
+                                .child(icon(s, "chevron-left", 15., p.muted))
+                                .child(label("Stats", 14., 450., p.muted)),
+                        )
+                        .child(label(title, 15., 550., p.fg).truncate().min_w(0.).shrink())
+                        .child(btn(p, "clear-stat", "Clear", |s, _| {
+                            s.clear_stat();
+                            s.page = 0;
+                            s.load_thumbs();
+                        }))
+                } else if s.filter.is_empty() {
                     collections::accounts(s, p)
                 } else {
                     row()
@@ -601,7 +655,15 @@ fn gallery(s: &State, p: Style, width: f32) -> (El, String) {
                             },
                         ))
                 })
-                .child(gap())
+                .child(if s.stat.is_some() { el().w(8.) } else { gap() })
+                .child(
+                    if s.stat == Some(Stat::Broken) && total > 0 && s.scan.is_none() {
+                        retry_all(s, p, total)
+                    } else {
+                        el().key("no-bulk-retry")
+                    },
+                )
+                .child(el().w(10.))
                 .child(
                     press(p, "gallery-sort", "Change sort order", |s, _| {
                         s.reverse = !s.reverse;
@@ -622,6 +684,11 @@ fn gallery(s: &State, p: Style, width: f32) -> (El, String) {
                 ),
         )
         .child(el().h(10.));
+    if let Some(reason) = &s.broken_reason {
+        body = body
+            .child(label(reason, 14., 450., p.muted).wrap().w_full())
+            .child(el().h(16.));
+    }
     let mut grid = scroll("gallery-grid").gap(27.);
     for chunk in works
         .iter()
@@ -630,11 +697,15 @@ fn gallery(s: &State, p: Style, width: f32) -> (El, String) {
         .collect::<Vec<_>>()
         .chunks(n)
     {
-        let mut line = row().w_full().gap(30.);
+        let mut line = row()
+            .key(format!("gallery-row-{}", chunk[0].0))
+            .w_full()
+            .gap(30.);
         for &&(i, e) in chunk {
             let w = &e.work;
             let title = gallery_title(w);
-            line = line.child(
+            let failed = broken(w);
+            let mut card = col().key(format!("card-{i}")).w(size).gap(11.).child(
                 col()
                     .key(format!("art-{i}"))
                     .w(size)
@@ -643,7 +714,19 @@ fn gallery(s: &State, p: Style, width: f32) -> (El, String) {
                     .label(&title)
                     .focusable(true)
                     .on_press(move |s: &mut State| s.open_art(i))
-                    .child(thumb(s, p, w.preview(), size, true))
+                    .child(if failed {
+                        col()
+                            .size(size, size)
+                            .center()
+                            .gap(9.)
+                            .radius(4.)
+                            .fill(p.soft)
+                            .hover(p.line)
+                            .child(label("Broken", 14., 550., p.red))
+                            .child(label(w.issue_text(), 13., 400., p.fg).wrap().w(size - 36.))
+                    } else {
+                        thumb(s, p, w.preview(), size, true)
+                    })
                     .child(
                         row()
                             .w_full()
@@ -651,7 +734,9 @@ fn gallery(s: &State, p: Style, width: f32) -> (El, String) {
                             .gap(6.)
                             .child(label(title, 14., 500., p.fg).grow(1.).min_w(0.).truncate())
                             .child(label(
-                                if w.media().is_empty() && s.importing {
+                                if failed {
+                                    ""
+                                } else if w.media().is_empty() && s.importing {
                                     "Loading…"
                                 } else {
                                     w.location()
@@ -661,7 +746,20 @@ fn gallery(s: &State, p: Style, width: f32) -> (El, String) {
                                 p.muted,
                             )),
                     ),
-            )
+            );
+            if failed && s.scan.is_none() {
+                card = card.child(
+                    btn(
+                        p,
+                        &format!("retry-work-{i}"),
+                        "Retry metadata",
+                        move |s, _| s.retry_broken(RetryScope::Work(i)),
+                    )
+                    .fill(p.soft)
+                    .hover(p.line),
+                );
+            }
+            line = line.child(card);
         }
         grid = grid.child(line)
     }
@@ -672,8 +770,21 @@ fn gallery(s: &State, p: Style, width: f32) -> (El, String) {
                 .grow(1.)
                 .center()
                 .gap(15.)
-                .child(label("No artwork here yet", 20., 540., p.fg))
-                .child(if s.query.text.is_empty() {
+                .child(label(
+                    if s.broken_reason.is_some() {
+                        "No works left in this group"
+                    } else if s.stat.is_some() {
+                        "No matching artworks"
+                    } else {
+                        "No artwork here yet"
+                    },
+                    20.,
+                    540.,
+                    p.fg,
+                ))
+                .child(if s.stat.is_some() {
+                    btn(p, "empty-stats", "Back to Stats", |s, _| s.goto(Tab::Stats))
+                } else if s.query.text.is_empty() {
                     primary(p, "get-art", "Add account", open(Panel::Account))
                 } else {
                     btn(p, "clear", "Clear search", |s, _| {
@@ -701,11 +812,15 @@ fn media(s: &State, p: Style, w: &Work, z: f32) -> El {
         return v.element(z, z);
     }
     if let Some(img) = s.images.get(w.preview()) {
-        return el().size(z, z).pixels_fit(img.pixels(), SurfaceFit::Fit);
+        return el()
+            .size(z, z)
+            .pixels_fit(img.image.pixels(), SurfaceFit::Fit);
     }
     el().size(z, z).center().fill(p.soft).child(
         label(
-            if s.player.error.is_empty() {
+            if broken(w) {
+                w.issue_text()
+            } else if s.player.error.is_empty() {
                 "Opening artwork…"
             } else {
                 &s.player.error
@@ -796,6 +911,14 @@ fn art(s: &State, p: Style, i: usize, width: f32, height: f32) -> (El, String) {
                 |_, tx| tx.toggle_full_screen(),
             )),
     );
+    if broken(w) && s.scan.is_none() && s.gallery().iter().any(|&(index, _)| index == i) {
+        info = info.child(primary(
+            p,
+            "retry-current",
+            "Retry metadata",
+            move |s, _| s.retry_broken(RetryScope::Work(i)),
+        ));
+    }
     let line = |name: &str, value: El| {
         row()
             .w_full()
@@ -1055,7 +1178,7 @@ fn art(s: &State, p: Style, i: usize, width: f32, height: f32) -> (El, String) {
                 s.confirm_remove(i)
             }));
     }
-    if !s.player.error.is_empty() {
+    if !broken(w) && !s.player.error.is_empty() {
         info = info
             .child(label(&s.player.error, 13., 400., p.red).wrap().w_full())
             .child(btn(p, "reload", "Retry playback", move |s, _| s.play(i)))
@@ -1188,6 +1311,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             };
             (screen, collections::grid(s, p, w))
         }
+        Tab::Stats => ("stats", stats::view(s, p, w)),
         Tab::Files => ("files", files(s, p, w)),
         Tab::Gallery => {
             if let Some(i) = s.view_idx

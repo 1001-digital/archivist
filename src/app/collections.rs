@@ -1,5 +1,47 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Stat {
+    Ipfs,
+    Onchain,
+    Arweave,
+    Web,
+    Pending,
+    Broken,
+    All,
+}
+
+impl Stat {
+    pub const SOURCES: [Self; 4] = [Self::Ipfs, Self::Onchain, Self::Arweave, Self::Web];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Ipfs => "IPFS",
+            Self::Onchain => "Onchain",
+            Self::Arweave => "Arweave",
+            Self::Web => "Web",
+            Self::Pending => "Pending",
+            Self::Broken => "Broken",
+            Self::All => "Artworks",
+        }
+    }
+
+    pub fn classify(w: &Work) -> Self {
+        let location = w.location();
+        if let Some(source) = Self::SOURCES
+            .into_iter()
+            .find(|source| source.title() == location)
+        {
+            source
+        } else if w.fingerprint.is_empty() && (w.issue.is_empty() || w.issue == Work::WAITING_IPFS)
+        {
+            Self::Pending
+        } else {
+            Self::Broken
+        }
+    }
+}
+
 pub struct Collection<'a> {
     pub contract: &'a str,
     pub name: &'a str,
@@ -43,7 +85,7 @@ impl State {
         }
     }
 
-    fn merge_batch(&mut self, batch: Vec<Work>) {
+    pub(super) fn merge_batch(&mut self, batch: Vec<Work>) {
         let waiting = self.view_idx.or(self.pop_idx).filter(|&i| {
             self.lib
                 .items
@@ -111,6 +153,7 @@ impl State {
             h.update(move |s, _| {
                 s.recovering = false;
                 let mut batch = Vec::new();
+                let mut changed = false;
                 for (old, result) in results {
                     let Some(entry) = s.lib.items.iter_mut().find(|e| {
                         e.work.token == old.token
@@ -121,14 +164,18 @@ impl State {
                     };
                     match result {
                         Ok(w) => batch.push(w),
-                        Err(_) => {
-                            entry.work.issue =
-                                "This file does not contain readable token metadata.".into()
+                        Err(error) => {
+                            let issue = error.to_string();
+                            changed |= entry.work.issue != issue;
+                            entry.work.issue = issue;
                         }
                     }
                 }
                 if !batch.is_empty() {
                     s.merge_batch(batch);
+                } else if changed {
+                    s.save();
+                    s.refresh_pending_player();
                 }
                 s.recover_pinned();
             });
@@ -140,12 +187,18 @@ impl State {
         self.page = 0;
         self.collection_page = 0;
         self.query.clear();
-        self.goto(Tab::Collections);
+        self.stats_page = 0;
+        self.goto(if self.tab == Tab::Stats {
+            Tab::Stats
+        } else {
+            Tab::Collections
+        });
         self.save();
     }
 
     pub fn open_collection(&mut self, address: &str) {
         self.page = 0;
+        self.clear_stat();
         self.filter = address.into();
         self.goto(Tab::Gallery);
     }
@@ -190,127 +243,5 @@ impl State {
         self.page = target / 60;
         self.open_art(idx);
         self.load_thumbs();
-    }
-
-    pub fn import_account(&mut self) {
-        let input = self.input.text.trim().to_owned();
-        if !chain::address(&input) && !input.to_ascii_lowercase().ends_with(".eth") {
-            self.notice = "Enter an Ethereum address or an ENS name ending in .eth.".into();
-            return;
-        }
-        self.fetch_account(input, None);
-    }
-
-    pub fn refresh(&mut self, source: Source) {
-        if self.scan.is_some() {
-            self.notice = "Finish or stop the current scan first.".into();
-            return;
-        }
-        if source.account {
-            self.fetch_account(source.title.clone(), Some(source.address))
-        } else {
-            self.scan(source, false);
-        }
-    }
-
-    fn fetch_account(&mut self, title: String, address: Option<String>) {
-        if self.scan.is_some() {
-            self.notice = "Finish or stop the current scan first.".into();
-            return;
-        }
-        let Some(node) = self.node.clone() else {
-            self.notice = "Wait for the local IPFS node to start, then try again.".into();
-            return;
-        };
-        self.panel = Panel::None;
-        self.notice.clear();
-        self.progress = format!("Looking up {}…", crate::ui::short(&title));
-        self.importing = true;
-        self.unsupported.clear();
-        let stop = Arc::new(AtomicBool::new(false));
-        self.scan = Some(stop.clone());
-        let h = self.h.clone();
-        let c = self.chain();
-        let excluded = self.lib.removed.clone();
-        thread::spawn(move || {
-            let report = |msg: String| {
-                let cancel = stop.clone();
-                h.update(move |s, _| {
-                    if !cancel.load(Ordering::Acquire) {
-                        s.progress = msg
-                    }
-                });
-            };
-            let result = (|| -> Result<String> {
-                c.mainnet()?;
-                let address = match address {
-                    Some(v) => v,
-                    None => c.resolve(&title)?,
-                };
-                let (mut tokens, notes) = c.discover(&address, true, false, report)?;
-                chain::check(&stop)?;
-                let owned = tokens
-                    .iter()
-                    .map(|t| format!("{}:{}", t.contract, t.id))
-                    .collect();
-                tokens.retain(|t| !excluded.contains_key(&t.contract));
-                report(format!(
-                    "Found {} tokens · Reading collection names…",
-                    tokens.len()
-                ));
-                let groups = c.collection_names(&tokens)?;
-                let cards: Vec<_> = tokens
-                    .iter()
-                    .map(|t| Work::pending(t, groups.get(&t.contract).unwrap_or(&t.contract)))
-                    .collect();
-                let source = Source {
-                    address: address.clone(),
-                    title,
-                    account: true,
-                    multi: false,
-                };
-                let cancel = stop.clone();
-                h.update(move |s, _| {
-                    if cancel.load(Ordering::Acquire) {
-                        return;
-                    }
-                    s.lib.add(cards, Some(source), owned);
-                    s.select_account(address);
-                    s.input.clear();
-                });
-
-                let total = tokens.len();
-                report(format!("Fetching artwork · 0 of {total}"));
-                let missing = c.portfolio(&node, &tokens, &groups, |batch, done| {
-                    let cancel = stop.clone();
-                    h.update(move |s, _| {
-                        if cancel.load(Ordering::Acquire) {
-                            return;
-                        }
-                        s.progress = format!("Fetching artwork · {done} of {total}");
-                        s.merge_batch(batch);
-                    });
-                })?;
-                Ok(if missing > 0 {
-                    format!("{missing} of {total} works have no available media. Refresh to retry.")
-                } else if total == 0 {
-                    format!("No new artwork to display. {notes}")
-                } else {
-                    String::new()
-                })
-            })();
-            h.update(move |s, _| {
-                if stop.load(Ordering::Acquire) {
-                    return;
-                }
-                s.importing = false;
-                s.scan = None;
-                s.progress.clear();
-                s.refresh_pending_player();
-                if s.notice.is_empty() {
-                    s.notice = result.unwrap_or_else(|e| format!("{e:#}"));
-                }
-            });
-        });
     }
 }

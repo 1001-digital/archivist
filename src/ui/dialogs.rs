@@ -373,7 +373,7 @@ fn detail(s: &State, p: Style, f: &File) -> El {
                 .h(168.)
                 .shrink()
                 .min_h(0.)
-                .pixels_fit(i.pixels(), SurfaceFit::Fit),
+                .pixels_fit(i.image.pixels(), SurfaceFit::Fit),
         )
     }
     if s.previewing {
@@ -747,6 +747,39 @@ fn sources(s: &State, p: Style) -> El {
         .child(a)
         .child(actions(p, "Add account", open(Panel::Account)))
 }
+fn refresh_options(s: &State, p: Style) -> El {
+    let Some(source) = s.active_source() else {
+        return el();
+    };
+    let count = collections::count(s.refresh_count(), "artwork");
+    let last = s
+        .lib
+        .account_checks
+        .get(&source.address)
+        .filter(|check| check.checked_at > 0)
+        .and_then(|check| chrono::DateTime::from_timestamp(check.checked_at, 0))
+        .map(|date| {
+            format!(
+                "Last checked {}",
+                date.with_timezone(&chrono::Local).format("%b %-d at %H:%M")
+            )
+        })
+        .unwrap_or_else(|| "No recent check".to_owned());
+    stack()
+        .child(label(format!("{}   ·   {count}",short(&source.title)),16.,540.,p.fg).w_full().truncate())
+        .child(caption(&format!("{last}. Refresh reuses results for five minutes."),p))
+        .child(rule(p))
+        .child(label("Check now",15.,540.,p.fg))
+        .child(caption("Check ownership now. Fetch metadata only for new works, changed token URLs and missing media.",p))
+        .child(label("Force refresh",15.,540.,p.fg))
+        .child(caption("Check ownership and reread metadata for every token, even if its URL is unchanged. Large accounts can take several minutes and use significant RPC quota. Saved versions stay in your library.",p))
+        .child(row().w_full().gap(10.).center_y()
+            .child(btn(p,"cancel","Cancel",dismiss))
+            .child(gap())
+            .child(btn(p,"force-refresh","Force refresh",|s,_|s.refresh_now(true)))
+            .child(primary(p,"check-now","Check now",|s,_|s.refresh_now(false))))
+}
+
 fn collection_options(s: &State, p: Style) -> El {
     stack()
         .child(
@@ -801,6 +834,7 @@ fn manage_collections(s: &State, p: Style) -> El {
                     s.lib.hidden.remove(&contract);
                 }
                 s.collection_page = 0;
+                s.stats_page = 0;
                 s.save();
                 s.load_thumbs();
             };
@@ -847,6 +881,7 @@ pub(super) fn panel(s: &State, p: Style, w: f32, h: f32) -> El {
     let apply_search = |s: &mut State, _: &mut Tx| {
         s.page = 0;
         s.collection_page = 0;
+        s.stats_page = 0;
         s.file_page = 0;
         s.jobs_page = 0;
         s.panel = Panel::None;
@@ -919,6 +954,7 @@ pub(super) fn panel(s: &State, p: Style, w: f32, h: f32) -> El {
         Panel::Scope => ("Pin", scope(s, p)),
         Panel::Review => ("Review import", review(s, p)),
         Panel::Sources => ("Accounts & collections", sources(s, p)),
+        Panel::Refresh => ("Refresh options",refresh_options(s,p)),
         Panel::Detail => ("IPFS", detail(s, p, s.file.as_ref().unwrap())),
         Panel::Html => return overlay.child(html(s, p, w - 64., available)),
         Panel::Network | Panel::HtmlNetwork => {

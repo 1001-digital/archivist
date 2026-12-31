@@ -2,12 +2,22 @@ fn main() {
     match std::env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
         "macos" => {
             println!("cargo:rerun-if-changed=native/view.m");
+            println!("cargo:rerun-if-changed=native/thumbnail.m");
             cc::Build::new()
                 .file("native/view.m")
+                .file("native/thumbnail.m")
                 .flag("-fobjc-arc")
                 .flag("-fblocks")
                 .compile("ipfsviewer");
-            for f in ["AppKit", "WebKit", "Foundation"] {
+            for f in [
+                "AppKit",
+                "WebKit",
+                "Foundation",
+                "ImageIO",
+                "AVFoundation",
+                "CoreMedia",
+                "CoreGraphics",
+            ] {
                 println!("cargo:rustc-link-lib=framework={f}")
             }
         }
