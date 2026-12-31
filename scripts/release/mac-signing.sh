@@ -1,16 +1,33 @@
 #!/bin/bash
-# Called only by the protected macOS signing job on a fresh runner.
+# Called only by the protected macOS signing job on a fresh runner. Do not
+# build or execute anything from the transferred package on this machine.
+set +x
 set -euo pipefail
-umask 077
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export -n ARCHIVIST_MAC_CERT_B64 ARCHIVIST_MAC_CERT_PASSWORD ARCHIVIST_NOTARY_KEY_B64
+[[ $# = 1 && ${ARCHIVIST_OFFICIAL:-} = 1 ]] || {
+  echo "Expected an official macOS build ZIP to sign." >&2
+  exit 2
+}
+: "${RELEASE_VERSION:?}" "${GITHUB_RUN_NUMBER:?}" "${RUNNER_TEMP:?}"
+: "${ARCHIVIST_MAC_TEAM_ID:?}" "${ARCHIVIST_MAC_SIGN_IDENTITY:?}"
 : "${ARCHIVIST_MAC_CERT_B64:?}" "${ARCHIVIST_MAC_CERT_PASSWORD:?}"
 : "${ARCHIVIST_NOTARY_KEY_B64:?}" "${ARCHIVIST_NOTARY_KEY_ID:?}" "${ARCHIVIST_NOTARY_ISSUER:?}"
+. "$(dirname "$0")/mac-package.sh"
 work=$(mktemp -d "$RUNNER_TEMP/archivist.XXXXXXXX")
-export ARCHIVIST_MAC_KEYCHAIN="$work/signing.keychain-db"
-export ARCHIVIST_NOTARY_PROFILE=archivist-notary
+ARCHIVIST_MAC_KEYCHAIN="$work/signing.keychain-db"
+ARCHIVIST_NOTARY_PROFILE=archivist-notary
+cleanup() {
+  if [[ -f "$ARCHIVIST_MAC_KEYCHAIN" ]]; then
+    security delete-keychain "$ARCHIVIST_MAC_KEYCHAIN" || true
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+umask 022
+python3 -I "$(dirname "$0")/mac-stage.py" "$1" "$work/stage"
+umask 077
 password=$(openssl rand -hex 32)
-trap 'security delete-keychain "$ARCHIVIST_MAC_KEYCHAIN" || true
-      rm -f "$work/cert.p12" "$work/private.p8"
-      rmdir "$work" || true' EXIT
 security create-keychain -p "$password" "$ARCHIVIST_MAC_KEYCHAIN"
 security set-keychain-settings -lut 5400 "$ARCHIVIST_MAC_KEYCHAIN"
 security unlock-keychain -p "$password" "$ARCHIVIST_MAC_KEYCHAIN"
@@ -20,7 +37,8 @@ security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password
 printf '%s' "$ARCHIVIST_NOTARY_KEY_B64" | base64 -D > "$work/private.p8"
 xcrun notarytool store-credentials "$ARCHIVIST_NOTARY_PROFILE" --keychain "$ARCHIVIST_MAC_KEYCHAIN" \
   --key "$work/private.p8" --key-id "$ARCHIVIST_NOTARY_KEY_ID" --issuer "$ARCHIVIST_NOTARY_ISSUER"
-unset ARCHIVIST_MAC_CERT_B64 ARCHIVIST_MAC_CERT_PASSWORD ARCHIVIST_NOTARY_KEY_B64
+unset password ARCHIVIST_MAC_CERT_B64 ARCHIVIST_MAC_CERT_PASSWORD ARCHIVIST_NOTARY_KEY_B64
 rm "$work/cert.p12" "$work/private.p8"
 umask 022
-scripts/package.sh
+mac_sign_package "$work/stage/Archivist.app" "$work" "$work/signed.zip"
+mv "$work/signed.zip" "$1"

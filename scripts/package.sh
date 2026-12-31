@@ -11,9 +11,11 @@ if [ "$official" = 1 ]; then
   : "${ARCHIVIST_UPDATE_PUBLIC_KEY:?Set the update verification key}"
   : "${ARCHIVIST_UPDATE_SEQUENCE:?Set the release sequence}"
   if [ "$os" = Darwin ]; then
-    : "${ARCHIVIST_MAC_SIGN_IDENTITY:?Developer ID Application identity required}"
     : "${ARCHIVIST_MAC_TEAM_ID:?Apple Developer team ID required}"
-    : "${ARCHIVIST_NOTARY_PROFILE:?notarytool keychain profile required}"
+    if [ "${ARCHIVIST_MAC_STAGE_ONLY:-0}" != 1 ]; then
+      : "${ARCHIVIST_MAC_SIGN_IDENTITY:?Developer ID Application identity required}"
+      : "${ARCHIVIST_NOTARY_PROFILE:?notarytool keychain profile required}"
+    fi
   fi
 fi
 if [ -z "${ARCHIVIST_KUBO:-}" ]; then scripts/kubo.sh; fi
@@ -21,6 +23,8 @@ ipfs="${ARCHIVIST_KUBO:-.build/kubo/ipfs}"
 "$ipfs" version | grep -Fx 'ipfs version 0.43.2'
 version="${RELEASE_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)}"
 export RELEASE_VERSION="$version"
+# The offline notices generator also resolves this target's dev dependencies.
+cargo fetch --locked --target host-tuple
 cargo build --release --locked
 bin="${CARGO_TARGET_DIR:-target}/release/archivist"
 dist="${OUT_DIR:-dist}"
@@ -36,14 +40,11 @@ check_version(){
 }
 notices(){
   printf '%s\n' "$version" > "$1/VERSION"
-  mkdir -p "$1/licenses"
-  cp assets/Rune-LICENSE "$1/licenses/Rune.txt"
-  cp assets/model-viewer/LICENSE "$1/licenses/model-viewer.txt"
-  cp assets/icons/LICENSE "$1/licenses/lucide.txt"
-  cp assets/kubo/LICENSE-MIT "$1/licenses/kubo.txt"
+  python3 scripts/notices.py "$1/licenses"
 }
 case "$os" in
 Darwin)
+  . scripts/release/mac-package.sh
   app="$work/Archivist.app"
   dst="$app/Contents"
   mkdir -p "$dst/MacOS" "$dst/Resources"
@@ -67,38 +68,25 @@ Darwin)
     sips -Z "$((size*2))" "$src" --out "$set/icon_${size}x$size@2x.png" >/dev/null
   done
   iconutil -c icns "$set" -o "$dst/Resources/Archivist.icns"
-  if [ "$official" = 1 ]; then
-    set --
-    if [ -n "${ARCHIVIST_MAC_KEYCHAIN:-}" ]; then set -- --keychain "$ARCHIVIST_MAC_KEYCHAIN"; fi
-    for target in "$dst/MacOS/ipfs" "$app"; do
-      codesign --force --timestamp --options runtime --sign "$ARCHIVIST_MAC_SIGN_IDENTITY" "$@" "$target"
-      identity=$(codesign --display --verbose=4 "$target" 2>&1)
-      printf '%s\n' "$identity" | grep -Fx "TeamIdentifier=$ARCHIVIST_MAC_TEAM_ID"
-      printf '%s\n' "$identity" | grep '^Authority=Developer ID Application:'
-    done
-    codesign --verify --deep --strict --verbose "$app"
-    ditto -c -k --keepParent "$app" "$work/submit.zip"
-    xcrun notarytool submit "$work/submit.zip" --keychain-profile "$ARCHIVIST_NOTARY_PROFILE" "$@" --wait
-    xcrun stapler staple "$app"
+  zip="archivist-macos-$arch.zip"
+  if [ "$official" = 1 ] && [ "${ARCHIVIST_MAC_STAGE_ONLY:-0}" != 1 ]; then
+    mac_sign_package "$app" "$work" "$work/$zip"
   else
+    # CI tests this ad-hoc app before sending it to the isolated signing job.
     codesign --force --sign - "$dst/MacOS/ipfs"
     codesign --force --sign - "$app"
+    ditto -c -k --norsrc --keepParent "$app" "$work/$zip"
+    ditto -x -k "$work/$zip" "$work/verify"
+    codesign --verify --deep --strict --verbose "$work/verify/Archivist.app"
   fi
-  zip="archivist-macos-$arch.zip"
-  ditto -c -k --keepParent "$app" "$work/$zip"
-  ditto -x -k "$work/$zip" "$work/verify"
   verified="$work/verify/Archivist.app"
-  codesign --verify --deep --strict --verbose "$verified"
-  if [ "$official" = 1 ]; then
-    xcrun stapler validate "$verified"
-    spctl --assess --type execute --verbose "$verified"
-  fi
   check_version "$verified/Contents/MacOS/archivist"
   "$verified/Contents/MacOS/ipfs" version | grep -Fx 'ipfs version 0.43.2'
   ditto "$app" "$dist/Archivist.app"
   mv "$work/$zip" "$dist/"
   ;;
 Linux)
+  umask 022
   pkg="archivist-linux-$arch"
   dst="$work/$pkg"
   mkdir "$dst"
@@ -107,13 +95,18 @@ Linux)
   install -m644 assets/archivist.svg "$dst/"
   notices "$dst"
   check_version "$dst/archivist"
+  # Keep timestamps, directory ordering and builder identities out of signed payloads.
+  archive_linux() {
+    tar --format=ustar --sort=name --mtime="@${SOURCE_DATE_EPOCH:-0}" \
+      --owner=0 --group=0 --numeric-owner "$@"
+  }
   # Rune unpacks directly into the managed root and carries install.json forward.
-  tar --zstd --format=ustar --owner=0 --group=0 --numeric-owner \
+  archive_linux --zstd \
     --transform='s,^archivist$,bin/archivist,' --transform='s,^ipfs$,bin/ipfs,' \
     -cf "$work/$pkg.tar.zst" -C "$dst" archivist ipfs VERSION archivist.svg licenses
   install -m755 scripts/install-for-me.sh "$dst/"
   install -m755 scripts/install-for-me.sh "$dst/install-desktop-entry.sh"
-  tar --owner=0 --group=0 --numeric-owner -czf "$work/$pkg.tar.gz" -C "$work" "$pkg"
+  archive_linux -czf "$work/$pkg.tar.gz" -C "$work" "$pkg"
   cp -R "$dst" "$dist/"
   mv "$work/$pkg.tar.gz" "$work/$pkg.tar.zst" "$dist/"
   ;;

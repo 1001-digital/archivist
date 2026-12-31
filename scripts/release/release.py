@@ -1,4 +1,4 @@
-"""Build and validate a signed Archivist release. Only 'publish' uses the network."""
+"""Build and validate a signed Archivist release. Only 'publish' and 'live' use the network."""
 import argparse
 import base64
 import hashlib
@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 SIGNER = HERE.parents[1] / "target/debug/archivist-sign"
@@ -161,15 +162,32 @@ class Release:
         signature = (self.directory / "SHA256SUMS.sig").read_bytes()
         self.run("verify-checksums", base64.b64encode(signature).decode(), data=sums)
 
+    def check_previous(self, current):
+        old_version, old_sequence = self.validate_feed(current)
+        require(stable(self.version) > stable(old_version) and self.sequence > old_sequence,
+                "Refusing stale version or sequence")
+
+    def verify_live(self):
+        self.verify()
+        # GitHub's latest alias may take a short time to catch up with publication.
+        for attempt in range(12):
+            try:
+                verify_download(self.origin, INDEX, self.directory / "latest.json")
+                break
+            except (OSError, ValueError, http.client.HTTPException):
+                if attempt == 11:
+                    raise
+                time.sleep(10)
+        for name in PUBLIC_FILES:
+            verify_download(self.origin, self.prefix + name, self.directory / name)
+
     def publish(self, store):
         self.verify()
         current, etag = store.current()
         if current is None:
             require(os.environ.get("ARCHIVIST_FIRST_RELEASE") == "true", "No stable feed. Confirm bootstrap.")
         else:
-            old_version, old_sequence = self.validate_feed(current)
-            require(stable(self.version) > stable(old_version) and self.sequence > old_sequence,
-                    "Refusing stale version or sequence")
+            self.check_previous(current)
         for name in PUBLIC_FILES:
             path = self.directory / name
             key = self.prefix + name
@@ -238,17 +256,21 @@ def read_notes(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["check", "sign", "verify", "publish"])
+    parser.add_argument("command", choices=["check", "sign", "verify", "publish", "live", "advance"])
     parser.add_argument("directory", type=Path)
-    parser.add_argument("notes", type=Path, nargs="?")
+    parser.add_argument("file", type=Path, nargs="?")
     args = parser.parse_args()
     release = Release(args.directory)
-    if args.command in ("check", "sign") and not args.notes:
-        parser.error("Provide a reviewed UTF-8 notes file")
+    if args.command in ("check", "sign", "advance") and not args.file:
+        parser.error("Provide release notes for check/sign or the previous feed for advance")
     if args.command == "check":
-        read_notes(args.notes)
+        read_notes(args.file)
     elif args.command == "sign":
-        release.sign(args.notes)
+        release.sign(args.file)
+    elif args.command == "advance":
+        release.check_previous(args.file.read_bytes())
+    elif args.command == "live":
+        release.verify_live()
     elif args.command == "verify":
         release.verify()
     else:

@@ -1,0 +1,7 @@
+Archivist 0.1.0
+
+Browse an Ethereum collection by address or ENS name and preserve available IPFS artwork on your own node. View works by collection, check their sources in Stats, and track pins in Activity.
+
+You can also select or drop files and folders into Files. Review the selection before pinning. Other IPFS users with the content ID can request pinned files.
+
+Enable automatic update checks in Settings. Archivist asks before downloading or restarting.
