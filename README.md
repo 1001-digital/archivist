@@ -100,6 +100,8 @@ scripts/package.sh
 
 The Kubo script verifies a pinned release for macOS or Linux on arm64 or amd64. Packaging writes to `dist/`. The [release workflow](.github/workflows/release.yml) builds all four targets on semantic version tags. Manual workflow runs build artifacts without publishing a release.
 
+The [application update proposal](docs/updates.md) covers distribution, signed updates and recovery for macOS and Linux. Current builds still require manual replacement.
+
 ```sh
 cargo fmt --check
 cargo clippy --locked --all-features --all-targets -- -D warnings
