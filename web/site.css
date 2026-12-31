@@ -124,7 +124,7 @@ h1 span { letter-spacing: .01em }
 }
 .app-icon > * { grid-area: 1 / 1 }
 .app-icon .portal { width: 72.92% }
-#release-status, .builds p:last-of-type, #faq dd {
+#release-status, .builds p:not(:first-of-type), #faq dd {
   font-size: 17px;
   line-height: 26px;
   letter-spacing: -.32px;
@@ -164,8 +164,22 @@ h1 span { letter-spacing: .01em }
 }
 .builds a[aria-disabled] img { opacity: .55 }
 .builds a[href]:hover img { box-shadow: 0 0 0 2px var(--purple) }
+#recommended {
+  margin: 0 14px 0 auto;
+  border-radius: 20px;
+  padding: 4px 10px;
+  color: var(--purple);
+  background: #e2e3f3;
+  font-size: 13px;
+  letter-spacing: -.1px;
+}
+#recommended + img {
+  content: url("assets/487de502e0421d4b.svg");
+  background: var(--purple);
+}
 .builds small { display: block; white-space: pre; margin-top: 3px }
-.builds p:last-of-type { margin-top: 18px }
+.builds p:not(:first-of-type) { margin-top: 18px }
+.processor-help strong { font-weight: 600 }
 .builds code {
   display: block;
   width: fit-content;
@@ -216,17 +230,19 @@ footer p { color: #c0c1d3 }
   .brand { font-size: 28.22px; line-height: 33.2px; letter-spacing: -1.328px; gap: 6.64px }
   .brand .portal { width: 31.54px }
   .brand span { padding-top: 4.98px }
-  nav a:not(:last-child), .actions .all, h1 span, .intro br { display: none }
+  nav a:not(:last-child), .actions .cta:not([download]) + .all, h1 span, .intro br { display: none }
   .intro { padding-top: 42px }
   h1 { font-size: min(14.36vw, 56px); letter-spacing: -.04018em; line-height: 1.07143 }
   h1 em { display: block }
   .intro p { max-width: 332px; margin-top: 12px; font-size: 17px; line-height: 26px; letter-spacing: -.32px }
-  .actions { margin-top: 21px }
+  .actions { flex-direction: column; gap: 4px; margin-top: 21px }
+  .actions .cta[download] { padding-inline: 12px; gap: 8px; font-size: clamp(14px, 4.35vw, 16px) }
   .preview-slot { width: min(100% - 40px, 510px); margin-top: 46px }
   #install { padding-block: 48px 44px }
   h2 { font-size: min(9.75vw, 38px); line-height: 48px; letter-spacing: -.04474em }
   #release-status { font-size: 15px; line-height: 25px; letter-spacing: -.2px }
   .builds { grid-template-columns: minmax(0, 1fr); gap: 30px; margin-top: 34px }
+  #recommended { font-size: 12px; padding-inline: 8px; margin-right: 10px }
   #verify[href] { margin-bottom: -12px }
   #faq { display: block; padding-block: 54px 38px }
   #faq h2 { padding-top: 0; margin-bottom: 8px; font-size: min(11.03vw, 43px); letter-spacing: -.03953em }
@@ -234,7 +250,7 @@ footer p { color: #c0c1d3 }
   #faq dl { width: 100% }
   #faq dl div { padding-block: 20px }
   #faq dt { font-size: 16px; line-height: 24px; letter-spacing: -.23px }
-  #faq dd, .builds p:last-of-type { font-size: 16px; line-height: 25px; letter-spacing: -.2px }
+  #faq dd, .builds p:not(:first-of-type) { font-size: 16px; line-height: 25px; letter-spacing: -.2px }
   footer { padding-block: 60px; gap: 18px }
   footer .portal { width: 74px }
   footer h2 { font-size: min(10vw, 39px); letter-spacing: -.04359em }

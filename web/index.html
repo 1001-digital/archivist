@@ -351,7 +351,7 @@
         <article id="macos" aria-labelledby="mac-title">
           <h3 id="mac-title">macOS</h3>
           <p>macOS 13 or later</p>
-          <a data-file="archivist-macos-arm64.dmg" aria-disabled="true" aria-label="Download for Mac with Apple silicon">
+          <a data-file="archivist-macos-arm64.dmg" aria-disabled="true" aria-label="Download for Mac (Apple silicon)">
             <span>Apple silicon<small>ARM64  ·  .dmg</small></span>
             <img src="assets/8a61931398dafd89.svg" alt="">
           </a>
@@ -359,19 +359,21 @@
             <span>Intel Mac<small>x86-64  ·  .dmg</small></span>
             <img src="assets/8a61931398dafd89.svg" alt="">
           </a>
+          <p class="processor-help" hidden>Open the Apple menu and choose <strong>About This Mac</strong>. If you see an Apple M-series chip, choose Apple silicon. For an Intel processor, choose Intel Mac.</p>
           <p id="mac-install">Open the DMG and drag Archivist into Applications. Eject the disk image, then open Archivist from Applications.</p>
         </article>
         <article id="linux" aria-labelledby="linux-title">
           <h3 id="linux-title">Linux</h3>
           <p>glibc 2.39+ · WebKitGTK 4.1</p>
-          <a data-file="archivist-linux-amd64.tar.gz" aria-disabled="true" aria-label="Download for Linux on Intel or AMD">
+          <a data-file="archivist-linux-amd64.tar.gz" aria-disabled="true" aria-label="Download for Linux (x86-64)">
             <span>Intel or AMD<small>x86-64  ·  .tar.gz</small></span>
             <img src="assets/8a61931398dafd89.svg" alt="">
           </a>
-          <a data-file="archivist-linux-arm64.tar.gz" aria-disabled="true" aria-label="Download for Linux on ARM64">
+          <a data-file="archivist-linux-arm64.tar.gz" aria-disabled="true" aria-label="Download for Linux (ARM64)">
             <span>ARM<small>ARM64  ·  .tar.gz</small></span>
             <img src="assets/8a61931398dafd89.svg" alt="">
           </a>
+          <p class="processor-help" hidden>Run <strong>uname -m</strong> in a terminal. Choose Intel or AMD for x86_64, or ARM for aarch64.</p>
           <p>On Ubuntu 24.04 or a compatible desktop, extract the archive and run this command in the extracted folder.</p>
           <code>./install-for-me.sh</code>
         </article>

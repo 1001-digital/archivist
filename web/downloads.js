@@ -1,15 +1,31 @@
 // Treat the feed as data. Package names and URL origins stay under site control.
 const statusLine = document.querySelector("#release-status");
-const desktop = matchMedia("(min-width: 700px)");
-const platform = navigator.userAgentData?.platform || navigator.platform;
 const primary = document.querySelector(".actions .cta");
+// Detection is optional. Slow or blocked hints must never hold up the download list.
+const platform = import("./platform.mjs")
+  .then(({ detectPlatform }) => detectPlatform(navigator))
+  .catch(() => null);
 
-function choosePlatform() {
-  const mac = desktop.matches && /Mac/.test(platform) && navigator.maxTouchPoints < 2;
-  const linux = desktop.matches && /Linux/.test(platform) && !/Android/.test(navigator.userAgent);
-  document.querySelector("#primary-label").textContent =
-    mac ? "Download for macOS" : linux ? "Download for Linux" : "Get the desktop app";
-  primary.href = mac ? "#macos" : linux ? "#linux" : "#install";
+function suggestDownload({ os, arch }) {
+  const section = document.getElementById(os);
+  const label = document.querySelector("#primary-label");
+  const match = arch && section.querySelector(`a[href][data-file^="archivist-${os}-${arch}."]`);
+  if (!match) {
+    label.textContent = os === "macos" ? "Choose a Mac download" : "Choose a Linux download";
+    primary.href = "#" + os;
+    section.querySelector(".processor-help").hidden = false;
+    return;
+  }
+
+  // Reuse the enabled link so the release version and DMG/ZIP choice stay in sync.
+  primary.href = match.href;
+  primary.download = match.dataset.file;
+  label.textContent = match.getAttribute("aria-label");
+  const badge = document.createElement("span");
+  badge.id = "recommended";
+  badge.textContent = "Recommended";
+  match.querySelector("img").before(badge);
+  match.setAttribute("aria-describedby", badge.id);
 }
 
 async function loadDownloads() {
@@ -49,8 +65,9 @@ async function loadDownloads() {
   verify.href = "https://github.com/1001-digital/archivist/blob/v" + release.version + "/docs/verify.md";
   verify.hidden = false;
   statusLine.textContent = "Choose your operating system and processor.";
-  choosePlatform();
-  desktop.addEventListener("change", choosePlatform);
+
+  const device = await platform;
+  if (device?.os) suggestDownload(device);
 }
 
 loadDownloads().catch(() => {
