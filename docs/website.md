@@ -22,6 +22,8 @@ curl -fsSI https://archivist.1001.digital/
 
 Deploy from the 1001.digital account. The [Wrangler configuration](../wrangler.jsonc) publishes only the `web/` directory and the [Worker](../scripts/site/worker.mjs). The [custom domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) handles DNS and TLS. The site uses the stable feed for the version and constructs the four package URLs from fixed filenames on its own origin.
 
+The same Worker serves the [Ethereum relay](ethereum.md) under `/evm/`. Keep its credentials in Worker secrets. Website assets and release jobs do not need access to them.
+
 ## Download recommendations
 
 The [platform detector](../web/platform.mjs) runs locally in the browser. When it can identify a supported operating system and processor, the main button links to the matching installer from the verified release and the download list marks it as recommended. Visitors can always pick another build. Downloads require a click.

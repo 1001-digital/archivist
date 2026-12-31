@@ -1,4 +1,5 @@
 import { githubDownload } from "./github.mjs";
+import { evmRequest } from "./evm.mjs";
 
 // Mirror PUBLIC_FILES and stable() in scripts/release/release.py. The release
 // bucket may also contain private objects. Never list it or pass through keys.
@@ -80,6 +81,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path === "/evm" || path.startsWith("/evm/")) return evmRequest(request, env);
     if (path !== "/archivist" && !path.startsWith("/archivist/")) return env.ASSETS.fetch(request);
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } });
