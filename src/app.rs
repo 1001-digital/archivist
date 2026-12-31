@@ -130,6 +130,8 @@ pub struct State {
     pub local_pin: Option<files::LocalPin>,
     pub drop_hover: bool,
     pub pin_request: u64,
+    #[cfg(target_os = "linux")]
+    pub picker: Option<std::process::ChildStdin>,
     pub opening_folder: Option<String>,
     folders: Vec<(File, Vec<File>)>,
     pub icons: HashMap<&'static str, Image>,
@@ -216,6 +218,8 @@ impl State {
             local_pin: None,
             drop_hover: false,
             pin_request: 0,
+            #[cfg(target_os = "linux")]
+            picker: None,
             opening_folder: None,
             folders: vec![],
             icons: HashMap::new(),
@@ -486,7 +490,7 @@ impl State {
             self.file_player = None;
         }
         self.drop_hover = false;
-        self.pin_request += 1;
+        self.new_pin_request();
         self.local_pin = None;
         self.panel = p;
         self.notice.clear();
@@ -527,7 +531,7 @@ impl State {
     }
     pub fn goto(&mut self, t: Tab) {
         self.drop_hover = false;
-        self.pin_request += 1;
+        self.new_pin_request();
         self.field_error = None;
         self.sort_menu.close();
         if self.panel == Panel::Pin {
@@ -559,6 +563,7 @@ impl State {
         self.sort_menu.close();
         if self.panel != Panel::None {
             if self.panel == Panel::Pin {
+                self.new_pin_request();
                 self.local_pin = None;
                 self.cancel_scan()
             }
@@ -629,6 +634,7 @@ impl State {
         if self.scan.is_some() {
             return;
         }
+        self.new_pin_request();
         self.field_error = None;
         let s = self.input.text.trim().to_owned();
         if s.is_empty() {

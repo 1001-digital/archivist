@@ -1181,54 +1181,35 @@ fn manage_collections(s: &State, p: Style) -> El {
     stack().child(dialog_scroll(list).key("filters").max_h(370.))
 }
 
-fn choose_local(s: &mut State, tx: &mut Tx, folder: bool) {
-    s.pin_request += 1;
-    let request = s.pin_request;
-    let (kind, title) = if folder {
-        ("folder", "Choose folders to pin")
-    } else {
-        ("file", "Choose files to pin")
-    };
-    let options = FileDialogOptions {
-        title: title.into(),
-        confirm_label: Some("Choose".into()),
-        ..Default::default()
-    };
-    let selected = move |s: &mut State, result: FileDialogFilesResult, tx: &mut Tx| {
+fn choose_local(s: &mut State, tx: &mut Tx) {
+    let request = s.new_pin_request();
+    let selected = move |s: &mut State, result: FileDialogFilesResult, _: &mut Tx| {
         if s.panel != Panel::Pin || s.pin_request != request || s.scan.is_some() {
             return;
         }
         match result {
-            Ok(Some(paths)) if !paths.is_empty() => {
-                let mut seen = HashSet::new();
-                let items = paths
-                    .into_iter()
-                    .filter(|path| seen.insert(path.clone()))
-                    .map(|path| (path, folder))
-                    .collect();
-                s.local_pin = Some(LocalPin {
-                    items,
-                    dropped: false,
-                });
-                s.field_error = None;
-                s.notice.clear();
-                tx.focus("change-pin", true);
-            }
-            Ok(_) => {}
+            Ok(Some(paths)) => s.review_local(paths, false),
+            Ok(None) => {}
             Err(error) => {
                 s.notice.clear();
                 s.field_error = Some((
                     "pin-picker",
-                    format!("Couldn’t open the {kind} picker. Try again. {error}"),
+                    format!("Couldn’t open the picker. Try again. {error}"),
                 ));
             }
         }
     };
-    if folder {
-        tx.open_folders(options, selected)
-    } else {
-        tx.open_files(options, selected)
+    #[cfg(target_os = "linux")]
+    if !s.headless {
+        return crate::picker::open(s, tx, selected);
     }
+    let options = FileDialogOptions {
+        title: "Choose files and folders to pin".into(),
+        confirm_label: Some("Choose".into()),
+        allow_directories: true,
+        ..Default::default()
+    };
+    tx.open_files(options, selected)
 }
 
 fn local_pin(s: &State, p: Style, pin: &LocalPin) -> El {
@@ -1306,15 +1287,10 @@ fn local_pin(s: &State, p: Style, pin: &LocalPin) -> El {
         let cancel = if pin.dropped {
             btn(p, "change-pin", "Cancel", dismiss).autofocus()
         } else {
-            let picker = if has_folder {
-                "choose-folder"
-            } else {
-                "choose-file"
-            };
-            back_link(s, p, "change-pin", "Back", move |s, tx| {
+            back_link(s, p, "change-pin", "Back", |s, tx| {
                 s.local_pin = None;
                 s.notice.clear();
-                tx.focus(picker, true)
+                tx.focus("choose-local", true)
             })
         };
         footer
@@ -1344,23 +1320,16 @@ fn local_pin(s: &State, p: Style, pin: &LocalPin) -> El {
 }
 
 fn pin(s: &State, p: Style) -> El {
-    let picker = |folder| {
-        let (key, label, symbol) = if folder {
-            ("choose-folder", "Choose folders…", "folder")
-        } else {
-            ("choose-file", "Choose files…", "file")
-        };
-        Button::new(label)
-            .variant(B::Neutral)
-            .leading(icon(s, symbol, 16., p.fg))
-            .disabled(s.scan.is_some())
-            .on_press(move |s: &mut State, tx: &mut Tx| choose_local(s, tx, folder))
-            .build(p.k)
-            .key(key)
-            .grow(1.)
-            .press_on_return()
-            .focus_ring(2., 2., p.k.c.border_focus)
-    };
+    let picker = Button::new("Choose files and folders…")
+        .variant(B::Neutral)
+        .leading(icon(s, "folder", 16., p.fg))
+        .disabled(s.scan.is_some())
+        .on_press(choose_local)
+        .build(p.k)
+        .key("choose-local")
+        .w_full()
+        .press_on_return()
+        .focus_ring(2., 2., p.k.c.border_focus);
     let footer = if s.scan.is_some() {
         row()
             .w_full()
@@ -1389,17 +1358,12 @@ fn pin(s: &State, p: Style) -> El {
     } else {
         actions(p, "Continue", |s, _| s.lookup())
     };
-    let choices = row()
-        .w_full()
-        .gap(12.)
-        .child(picker(false))
-        .child(picker(true));
     let error = s.field_error.as_ref().filter(|(k, _)| *k == "pin-picker");
     stack()
         .child(
             rune_kit_core::Field::new()
                 .error_opt(error.map(|(_, message)| message))
-                .control(choices)
+                .control(picker)
                 .build(p.k),
         )
         .child(rule(p))

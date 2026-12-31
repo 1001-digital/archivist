@@ -16,7 +16,7 @@ pub struct LocalPin {
 }
 
 impl LocalPin {
-    fn from_drop(paths: Vec<PathBuf>) -> Result<Self> {
+    fn from_paths(paths: Vec<PathBuf>, dropped: bool) -> Result<Self> {
         let mut items = Vec::new();
         let mut seen = HashSet::new();
         for path in paths {
@@ -30,18 +30,23 @@ impl LocalPin {
                 .file_type();
             ensure!(
                 kind.is_file() || kind.is_dir(),
-                "Drop regular files and folders. “{name}” is a link or special file."
+                "Choose regular files and folders. “{name}” is a link or special file."
             );
             items.push((path, kind.is_dir()));
         }
-        Ok(Self {
-            items,
-            dropped: true,
-        })
+        Ok(Self { items, dropped })
     }
 }
 
 impl State {
+    pub fn new_pin_request(&mut self) -> u64 {
+        // Closing the pipe dismisses any outstanding GTK picker.
+        #[cfg(target_os = "linux")]
+        self.picker.take();
+        self.pin_request += 1;
+        self.pin_request
+    }
+
     pub fn can_drop_files(&self) -> bool {
         self.tab == Tab::Files
             && self.panel == Panel::None
@@ -52,29 +57,46 @@ impl State {
 
     pub fn drop_files(&mut self, paths: &[PathBuf]) {
         self.drop_hover = false;
-        if paths.is_empty() || !self.can_drop_files() {
+        if self.can_drop_files() {
+            self.review_local(paths.to_vec(), true);
+        }
+    }
+
+    pub fn review_local(&mut self, paths: Vec<PathBuf>, dropped: bool) {
+        if paths.is_empty() {
             return;
         }
-        // A drop can include slow mounted volumes. Only inspect the root types here.
+        // Selections can include slow mounted volumes. Only inspect the root types here.
         // Reading file contents and starting Kubo's add command require confirmation.
-        self.pin_request += 1;
-        let request = self.pin_request;
-        let paths = paths.to_vec();
+        let request = self.new_pin_request();
         let h = self.h.clone();
-        self.notice = "Checking dropped items…".into();
+        if dropped {
+            self.notice = "Checking dropped items…".into();
+        } else {
+            self.field_error = None;
+            self.notice.clear();
+        }
         thread::spawn(move || {
-            let result = LocalPin::from_drop(paths);
+            let result = LocalPin::from_paths(paths, dropped);
             h.update(move |s, tx| {
-                if request != s.pin_request || !s.can_drop_files() {
+                let ready = if dropped {
+                    s.can_drop_files()
+                } else {
+                    s.panel == Panel::Pin && s.scan.is_none()
+                };
+                if request != s.pin_request || !ready {
                     return;
                 }
                 match result {
                     Ok(selection) => {
-                        s.show(Panel::Pin, tx);
+                        if dropped {
+                            s.show(Panel::Pin, tx);
+                        }
                         s.local_pin = Some(selection);
                         tx.focus("change-pin", true);
                     }
-                    Err(e) => s.notice = e.to_string(),
+                    Err(e) if dropped => s.notice = e.to_string(),
+                    Err(e) => s.field_error = Some(("pin-picker", e.to_string())),
                 }
             });
         });

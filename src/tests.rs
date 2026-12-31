@@ -225,6 +225,23 @@ fn pin_local_from_files() -> anyhow::Result<()> {
         }
     }
 
+    fn choose(rt: &mut rune::Runtime<State>, paths: Vec<std::path::PathBuf>) -> anyhow::Result<()> {
+        rt.click("choose-local");
+        assert!(rt.file_dialog_multiple());
+        rt.resolve_file_dialog_files(Some(paths))?;
+        let start = Instant::now();
+        while rt.state.local_pin.is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "{:?}",
+                rt.state.field_error
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            rt.frame(0.);
+        }
+        Ok(())
+    }
+
     let home = tempfile::tempdir()?;
     let data = home.path().join("archive");
     let daemon = Daemon::start(&data.join("kubo"), true)?;
@@ -241,14 +258,11 @@ fn pin_local_from_files() -> anyhow::Result<()> {
     rt.update(|s, _| {
         s.node = Some(daemon.node.clone());
         s.root = data.clone();
-        s.headless = false;
     });
     rt.frame(0.);
     rt.click("Files");
     rt.click("start-pin");
-    rt.click("choose-folder");
-    rt.resolve_file_dialog_files(Some(vec![home.path().to_owned()]))?;
-    rt.frame(0.);
+    choose(&mut rt, vec![home.path().to_owned()])?;
     rt.click("pin-local");
     wait_for_io(&mut rt);
     assert!(
@@ -282,28 +296,18 @@ fn pin_local_from_files() -> anyhow::Result<()> {
             .unwrap();
         assert_eq!(selected.file.name, name);
     };
-    rt.click("choose-file");
-    assert!(rt.file_dialog_multiple());
-    rt.resolve_file_dialog_files(Some(vec![file.clone(), notes.clone()]))?;
-    rt.frame(0.);
-    assert!(rt.state.db.load()?.items.is_empty());
-    confirm(&mut rt, "Notes.txt", 2);
-
-    rt.click("pin");
-    rt.click("choose-file");
-    rt.resolve_file_dialog_files(Some(vec![file]))?;
-    confirm(&mut rt, "My file.json", 2);
-
     let prints = home.path().join("Prints");
     fs::create_dir_all(prints.join("Small"))?;
     fs::write(prints.join("Small/edition.txt"), "First edition")?;
-    rt.click("pin");
-    rt.click("choose-folder");
-    assert!(rt.file_dialog_multiple());
-    rt.resolve_file_dialog_files(Some(vec![folder.clone(), prints.clone()]))?;
-    rt.frame(0.);
-    assert_eq!(rt.state.db.load()?.items.len(), 2);
+    choose(
+        &mut rt,
+        vec![file.clone(), notes.clone(), folder.clone(), prints.clone()],
+    )?;
+    assert!(rt.state.db.load()?.items.is_empty());
     confirm(&mut rt, "Prints", 4);
+    rt.click("pin");
+    choose(&mut rt, vec![file])?;
+    confirm(&mut rt, "My file.json", 4);
     fs::remove_dir_all(&folder)?;
     fs::remove_dir_all(prints)?;
     fs::remove_file(notes)?;

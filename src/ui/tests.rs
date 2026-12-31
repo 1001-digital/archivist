@@ -220,16 +220,48 @@ fn manage_fits_empty_content_and_only_offers_to_clear_an_active_account() {
     assert!(rt.state.lib.removed.contains_key("second"));
 }
 
+fn pick_local(rt: &mut Runtime<State>, paths: Vec<std::path::PathBuf>) {
+    use std::time::{Duration, Instant};
+
+    focus(rt, "choose-local");
+    key(rt, Key::Enter);
+    rt.resolve_file_dialog_files(Some(paths)).unwrap();
+    rt.frame(0.);
+    let start = Instant::now();
+    while rt.state.local_pin.is_none() && rt.state.field_error.is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{}",
+            rt.state.notice
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        rt.frame(0.);
+    }
+    assert!(rt.state.scan.is_none());
+    if let Some(pin) = &rt.state.local_pin {
+        assert!(!pin.dropped);
+        assert_eq!(focused(rt).as_deref(), Some("change-pin"));
+    }
+}
+
 #[test]
-fn local_pin_uses_native_pickers_and_waits_for_confirmation() {
+fn local_pin_uses_one_native_picker_and_waits_for_confirmation() {
     let mut rt = app();
     rt.click("Files");
     rt.click("pin");
+    let tree = rt.accessibility_json();
+    assert_eq!(
+        find(&tree, "choose-local").unwrap()["name"],
+        "Choose files and folders…"
+    );
+    assert!(find(&tree, "choose-file").is_none() && find(&tree, "choose-folder").is_none());
     key(&mut rt, Key::Enter);
     assert!(rt.state.field_error.is_some());
-    focus(&mut rt, "choose-file");
+    focus(&mut rt, "choose-local");
     key(&mut rt, Key::Enter);
-    assert_eq!(rt.file_dialog().unwrap().0, FileDialogKind::Open);
+    let (kind, options) = rt.file_dialog().unwrap();
+    assert_eq!(kind, FileDialogKind::Open);
+    assert!(options.allow_directories);
     assert!(rt.file_dialog_multiple());
     rt.resolve_file_dialog_files(None).unwrap();
     rt.frame(0.);
@@ -238,7 +270,7 @@ fn local_pin_uses_native_pickers_and_waits_for_confirmation() {
 
     let cid = "QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn";
     rt.update(|s, _| s.input = TextEdit::new(cid));
-    rt.click("choose-file");
+    rt.click("choose-local");
     rt.refuse_file_dialog("No picker available");
     rt.frame(0.);
     assert!(
@@ -250,35 +282,28 @@ fn local_pin_uses_native_pickers_and_waits_for_confirmation() {
             .contains("No picker available")
     );
     assert!(rt.presented("queue-file").is_none());
-    let path = std::path::PathBuf::from("/tmp/example.png");
-    rt.click("choose-file");
-    rt.resolve_file_dialog_files(Some(vec![path.clone()]))
-        .unwrap();
-    rt.frame(0.);
-    let pin = rt.state.local_pin.as_ref().unwrap();
-    assert_eq!(pin.items, [(path, false)]);
-    assert!(!pin.dropped);
+    let file = tempfile::NamedTempFile::new().unwrap();
+    pick_local(&mut rt, vec![file.path().to_owned()]);
+    assert_eq!(
+        rt.state.local_pin.as_ref().unwrap().items,
+        [(file.path().to_owned(), false)]
+    );
     assert!(rt.state.field_error.is_none() && rt.state.notice.is_empty());
-    assert!(rt.state.scan.is_none());
     assert!(rt.presented("address").is_none());
     assert_eq!(
         find(&rt.accessibility_json(), "pin-local").unwrap()["name"],
         "Pin file"
     );
-    assert_eq!(focused(&rt).as_deref(), Some("change-pin"));
     key(&mut rt, Key::Enter);
     assert!(rt.state.local_pin.is_none());
     assert_eq!(rt.state.input.text, cid);
-    assert_eq!(focused(&rt).as_deref(), Some("choose-file"));
-    rt.click("choose-folder");
-    assert_eq!(rt.file_dialog().unwrap().0, FileDialogKind::Folder);
-    assert!(rt.file_dialog_multiple());
-    rt.resolve_file_dialog_files(Some(vec!["/tmp/art".into()]))
-        .unwrap();
-    rt.frame(0.);
-    let pin = rt.state.local_pin.as_ref().unwrap();
-    assert_eq!(pin.items, [("/tmp/art".into(), true)]);
-    assert!(!pin.dropped);
+    assert_eq!(focused(&rt).as_deref(), Some("choose-local"));
+    let folder = tempfile::tempdir().unwrap();
+    pick_local(&mut rt, vec![folder.path().to_owned()]);
+    assert_eq!(
+        rt.state.local_pin.as_ref().unwrap().items,
+        [(folder.path().to_owned(), true)]
+    );
     assert_eq!(
         find(&rt.accessibility_json(), "pin-local").unwrap()["name"],
         "Pin folder"
@@ -289,36 +314,63 @@ fn local_pin_uses_native_pickers_and_waits_for_confirmation() {
 }
 
 #[test]
-fn local_pin_reviews_picked_files_or_folders_before_pinning() {
+fn local_pin_reviews_files_and_folders_together_in_selection_order() {
     let mut rt = app();
     rt.click("Files");
     rt.click("pin");
-    for (picker, first, second, folder) in [
-        ("choose-file", "Print.jpg", "Artwork.png", false),
-        ("choose-folder", "Studio archive", "Editions", true),
+    let root = tempfile::tempdir().unwrap();
+    for file in ["Print.jpg", "Artwork.png"] {
+        std::fs::write(root.path().join(file), b"art").unwrap();
+    }
+    for folder in ["Studio archive", "Editions"] {
+        std::fs::create_dir(root.path().join(folder)).unwrap();
+    }
+    for names in [
+        &["Print.jpg", "Artwork.png"][..],
+        &["Studio archive", "Editions"],
+        &["Print.jpg", "Studio archive", "Artwork.png", "Editions"],
     ] {
-        focus(&mut rt, picker);
-        key(&mut rt, Key::Enter);
-        let paths = [first, second, first].map(|name| std::path::Path::new("/tmp").join(name));
-        rt.resolve_file_dialog_files(Some(paths.into())).unwrap();
-        rt.frame(0.);
+        let mut paths: Vec<_> = names.iter().map(|name| root.path().join(name)).collect();
+        let expected: Vec<_> = paths.iter().map(|p| (p.clone(), p.is_dir())).collect();
+        paths.push(paths[0].clone());
+        pick_local(&mut rt, paths);
+        assert_eq!(rt.state.local_pin.as_ref().unwrap().items, expected);
         let tree = rt.accessibility_json();
         let name = |id: &str| find(&tree, id).unwrap()["name"].as_str().unwrap();
-        assert_eq!(name("pin-name-0"), first);
-        assert_eq!(name("pin-name-1"), second);
+        for (i, &item) in names.iter().enumerate() {
+            assert_eq!(name(&format!("pin-name-{i}")), item);
+        }
         assert!(name("pin-disclosure").contains("IPFS is public"));
-        assert_eq!(name("pin-disclosure").contains("nested files"), folder);
-        assert_eq!(name("pin-local"), "Pin 2 items");
+        assert_eq!(
+            name("pin-disclosure").contains("nested files"),
+            expected.iter().any(|(_, dir)| *dir)
+        );
+        assert_eq!(name("pin-local"), format!("Pin {} items", names.len()));
         assert_eq!(name("change-pin"), "Back");
-        assert!(rt.state.scan.is_none());
-        assert_eq!(focused(&rt).as_deref(), Some("change-pin"));
         key(&mut rt, Key::Tab);
         assert_eq!(focused(&rt).as_deref(), Some("pin-local"));
         focus(&mut rt, "change-pin");
         key(&mut rt, Key::Enter);
         assert!(rt.state.local_pin.is_none() && rt.state.scan.is_none());
-        assert_eq!(focused(&rt).as_deref(), Some(picker));
+        assert_eq!(focused(&rt).as_deref(), Some("choose-local"));
     }
+}
+
+#[test]
+fn local_pin_reports_missing_paths_without_reviewing_a_partial_selection() {
+    let mut rt = app();
+    rt.click("Files");
+    rt.click("pin");
+    let root = tempfile::tempdir().unwrap();
+    pick_local(
+        &mut rt,
+        vec![root.path().to_owned(), root.path().join("missing.jpg")],
+    );
+    let (field, message) = rt.state.field_error.as_ref().unwrap();
+    assert_eq!(*field, "pin-picker");
+    assert!(message.contains("missing.jpg"));
+    assert!(rt.state.local_pin.is_none());
+    assert!(rt.presented("choose-local").is_some());
 }
 
 #[test]
@@ -326,15 +378,19 @@ fn local_pin_ignores_stale_picker_answers_and_can_stop_an_import() {
     let mut rt = app();
     rt.click("Files");
     rt.click("pin");
-    rt.click("choose-file");
+    rt.click("choose-local");
     rt.update(|s, tx| {
         s.back();
         s.show(Panel::Pin, tx);
     });
-    rt.resolve_file_dialog_files(Some(vec!["/tmp/old".into(), "/tmp/other".into()]))
+    let folder = tempfile::tempdir().unwrap();
+    let request = rt.state.pin_request;
+    rt.resolve_file_dialog_files(Some(vec![folder.path().to_owned()]))
         .unwrap();
     rt.frame(0.);
+    assert_eq!(rt.state.pin_request, request);
     assert!(rt.state.local_pin.is_none());
+    assert!(rt.state.notice.is_empty() && rt.state.field_error.is_none());
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     rt.update(|s, _| {
         s.local_pin = Some(LocalPin {
@@ -351,7 +407,7 @@ fn local_pin_ignores_stale_picker_answers_and_can_stop_an_import() {
     let [_, top, _, height] = rt.presented("dialog-scroll").unwrap().0;
     assert!(y + h <= top && height > 0.);
     assert!(rt.presented("pin-local").is_none());
-    assert!(rt.presented("choose-file").is_none());
+    assert!(rt.presented("choose-local").is_none());
     assert!(rt.presented("change-pin").is_none());
     assert!(
         rt.overflow_warnings().is_empty(),

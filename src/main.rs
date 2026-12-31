@@ -3,6 +3,8 @@ mod chain;
 mod kubo;
 mod library;
 mod media;
+#[cfg(target_os = "linux")]
+mod picker;
 mod preview;
 #[cfg(feature = "smoke")]
 mod smoke;
@@ -84,6 +86,9 @@ fn tray(h: rune::AppHandle<State>) -> Option<Tray> {
 fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     {
+        if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--pin-picker")) {
+            return picker::run();
+        }
         if viewer::helper() {
             return Ok(());
         }

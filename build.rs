@@ -23,6 +23,7 @@ fn main() {
         }
         "linux" => {
             println!("cargo:rerun-if-changed=native/view.c");
+            println!("cargo:rerun-if-changed=native/picker.c");
             let lib = pkg_config::Config::new()
                 .cargo_metadata(false)
                 .probe("webkit2gtk-4.1")
@@ -30,6 +31,7 @@ fn main() {
             cc::Build::new()
                 .includes(lib.include_paths)
                 .file("native/view.c")
+                .file("native/picker.c")
                 .compile("ipfsviewer");
             pkg_config::probe_library("webkit2gtk-4.1").unwrap();
         }

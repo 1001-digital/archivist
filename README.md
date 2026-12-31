@@ -45,7 +45,7 @@ In **Files**, select **Name** to reverse the sort order. Gallery keeps its own s
 
 ## Pin a local file or folder
 
-1. In **Files**, select **Pin…** and then **Choose files…** or **Choose folders…**. Both pickers support multiple selections. To pin a mix of files and folders, drag them into **Files** together. You don’t need an Ethereum account.
+1. In **Files**, select **Pin…** and then **Choose files and folders…**. Select any mix of files and folders together, or drag them into **Files**. You don’t need an Ethereum account.
 2. Review the selection and confirm once for the whole batch. **IPFS is public.** Anyone with a content ID (CID) can download the data and keep copies after you unpin it. Folders include nested files and their names. Use **Back** to change a picker selection or **Cancel** to dismiss a drop without adding anything to IPFS.
 3. Archivist adds each item as a separate pin at the top level, even when you drop it inside an open folder. **Stop** leaves completed items in place. If an import fails, fix the problem and retry the remaining items.
 4. Open an item in **Files** to copy its CID. For a folder, use the copy button beside its name. Check **Activity** for pin and sync status or to remove a pin.
