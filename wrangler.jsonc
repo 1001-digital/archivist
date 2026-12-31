@@ -4,6 +4,9 @@
   "compatibility_date": "2026-07-01",
   "workers_dev": false,
   "preview_urls": false,
+  "vars": {
+    "ARCHIVIST_UPDATE_PUBLIC_KEY": "2Cl+CKQHMtT8BS1fRX5pmoPz5mExDfwK8yiF2ufy5NI="
+  },
   "routes": [
     { "pattern": "archivist.1001.digital", "custom_domain": true }
   ],

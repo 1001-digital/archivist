@@ -1,3 +1,5 @@
+import { githubDownload } from "./github.mjs";
+
 // Mirror PUBLIC_FILES and stable() in scripts/release/release.py. The release
 // bucket may also contain private objects. Never list it or pass through keys.
 const packages = new Set([
@@ -78,7 +80,9 @@ export default {
       return Response.redirect(new URL(env.RELEASES ? "/archivist/" : "/#install", url), 302);
     }
     const key = path === "/archivist/" ? index : path.slice(1);
-    if (!env.RELEASES || !isPublicObject(key)) return missing();
-    return download(request, env.RELEASES, key);
+    if (!isPublicObject(key)) return missing();
+    if (env.RELEASES) return download(request, env.RELEASES, key);
+    if (!env.ARCHIVIST_UPDATE_PUBLIC_KEY || key === index) return missing();
+    return githubDownload(request, key, env.ARCHIVIST_UPDATE_PUBLIC_KEY, packages.has(key.split("/").pop()));
   },
 };

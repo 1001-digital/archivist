@@ -31,7 +31,7 @@ async function loadDownloads() {
   }
   const verify = document.querySelector("#verify");
   verify.textContent = "Verify your download · v" + release.version;
-  verify.href = "/archivist/#verify";
+  verify.href = "https://github.com/1001-digital/archivist/blob/v" + release.version + "/docs/verify.md";
   verify.hidden = false;
   statusLine.textContent = "Choose your operating system and processor.";
   choosePlatform();

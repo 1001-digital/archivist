@@ -1,0 +1,5 @@
+Archivist release signing key
+Ed25519 public key, SHA-256 of DER SubjectPublicKeyInfo
+6e3765a2bbb2d61da4bf3f45c11969f033eb1198377c9f2080b45de8613b7ad7
+
+https://github.com/1001-digital/archivist/blob/main/docs/verify.md

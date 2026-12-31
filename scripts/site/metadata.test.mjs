@@ -36,3 +36,16 @@ test("the Apple touch icon matches its advertised dimensions", () => {
   assert.match(head, /<link rel="apple-touch-icon" sizes="180x180" href="\/apple-touch-icon.png">/);
   assert.deepEqual(pngSize("apple-touch-icon.png"), [180, 180]);
 });
+
+test("the Worker, verification guide and website pin the same release key", async () => {
+  const { createHash, createPublicKey } = await import("node:crypto");
+  const key = createPublicKey(readFileSync(new URL("../docs/archivist.pem", web)));
+  const fingerprint = createHash("sha256").update(key.export({ type: "spki", format: "der" })).digest("hex");
+  const config = JSON.parse(readFileSync(new URL("../wrangler.jsonc", web), "utf8"));
+  assert.equal(key.asymmetricKeyType, "ed25519");
+  assert.equal(config.vars.ARCHIVIST_UPDATE_PUBLIC_KEY,
+    Buffer.from(key.export({ format: "jwk" }).x, "base64url").toString("base64"));
+  for (const file of ["release-key.txt", "../docs/verify.md"]) {
+    assert.ok(readFileSync(new URL(file, web), "utf8").includes(fingerprint));
+  }
+});
