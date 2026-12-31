@@ -230,8 +230,8 @@ fn local_pin_uses_native_pickers_and_waits_for_confirmation() {
     focus(&mut rt, "choose-file");
     key(&mut rt, Key::Enter);
     assert_eq!(rt.file_dialog().unwrap().0, FileDialogKind::Open);
-    assert!(!rt.file_dialog_multiple());
-    rt.resolve_file_dialog(None).unwrap();
+    assert!(rt.file_dialog_multiple());
+    rt.resolve_file_dialog_files(None).unwrap();
     rt.frame(0.);
     assert!(rt.state.local_pin.is_none());
     assert!(rt.state.field_error.is_some());
@@ -252,7 +252,8 @@ fn local_pin_uses_native_pickers_and_waits_for_confirmation() {
     assert!(rt.presented("queue-file").is_none());
     let path = std::path::PathBuf::from("/tmp/example.png");
     rt.click("choose-file");
-    rt.resolve_file_dialog(Some(path.clone())).unwrap();
+    rt.resolve_file_dialog_files(Some(vec![path.clone()]))
+        .unwrap();
     rt.frame(0.);
     let pin = rt.state.local_pin.as_ref().unwrap();
     assert_eq!(pin.items, [(path, false)]);
@@ -287,16 +288,48 @@ fn local_pin_uses_native_pickers_and_waits_for_confirmation() {
 }
 
 #[test]
+fn local_pin_reviews_all_picked_files_before_pinning() {
+    let mut rt = app();
+    rt.click("Files");
+    rt.click("pin");
+    focus(&mut rt, "choose-file");
+    key(&mut rt, Key::Enter);
+    rt.resolve_file_dialog_files(Some(vec![
+        "/tmp/Print.jpg".into(),
+        "/tmp/Artwork.png".into(),
+        "/tmp/Print.jpg".into(),
+    ]))
+    .unwrap();
+    rt.frame(0.);
+    let tree = rt.accessibility_json();
+    let name = |id: &str| find(&tree, id).unwrap()["name"].as_str().unwrap();
+    assert_eq!(name("pin-name-0"), "Print.jpg");
+    assert_eq!(name("pin-name-1"), "Artwork.png");
+    assert!(name("pin-disclosure").contains("IPFS is public"));
+    assert_eq!(name("pin-local"), "Pin 2 items");
+    assert_eq!(name("change-pin"), "Back");
+    assert!(rt.state.scan.is_none());
+    assert_eq!(focused(&rt).as_deref(), Some("change-pin"));
+    key(&mut rt, Key::Tab);
+    assert_eq!(focused(&rt).as_deref(), Some("pin-local"));
+    focus(&mut rt, "change-pin");
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.local_pin.is_none() && rt.state.scan.is_none());
+    assert_eq!(focused(&rt).as_deref(), Some("choose-file"));
+}
+
+#[test]
 fn local_pin_ignores_stale_picker_answers_and_can_stop_an_import() {
     let mut rt = app();
     rt.click("Files");
     rt.click("pin");
-    rt.click("choose-folder");
+    rt.click("choose-file");
     rt.update(|s, tx| {
         s.back();
         s.show(Panel::Pin, tx);
     });
-    rt.resolve_file_dialog(Some("/tmp/old".into())).unwrap();
+    rt.resolve_file_dialog_files(Some(vec!["/tmp/old".into(), "/tmp/other".into()]))
+        .unwrap();
     rt.frame(0.);
     assert!(rt.state.local_pin.is_none());
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

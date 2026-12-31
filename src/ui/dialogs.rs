@@ -1184,27 +1184,37 @@ fn manage_collections(s: &State, p: Style) -> El {
 fn choose_local(s: &mut State, tx: &mut Tx, folder: bool) {
     s.pin_request += 1;
     let request = s.pin_request;
-    let kind = if folder { "folder" } else { "file" };
+    let (kind, title) = if folder {
+        ("folder", "Choose a folder to pin")
+    } else {
+        ("file", "Choose files to pin")
+    };
     let options = FileDialogOptions {
-        title: format!("Choose a {kind} to pin"),
+        title: title.into(),
         confirm_label: Some("Choose".into()),
         ..Default::default()
     };
-    let selected = move |s: &mut State, result: FileDialogResult, tx: &mut Tx| {
+    let selected = move |s: &mut State, result: FileDialogFilesResult, tx: &mut Tx| {
         if s.panel != Panel::Pin || s.pin_request != request || s.scan.is_some() {
             return;
         }
         match result {
-            Ok(Some(path)) => {
+            Ok(Some(paths)) if !paths.is_empty() => {
+                let mut seen = HashSet::new();
+                let items = paths
+                    .into_iter()
+                    .filter(|path| seen.insert(path.clone()))
+                    .map(|path| (path, folder))
+                    .collect();
                 s.local_pin = Some(LocalPin {
-                    items: vec![(path, folder)],
+                    items,
                     dropped: false,
                 });
                 s.field_error = None;
                 s.notice.clear();
                 tx.focus("change-pin", true);
             }
-            Ok(None) => {}
+            Ok(_) => {}
             Err(error) => {
                 s.notice.clear();
                 s.field_error = Some((
@@ -1215,9 +1225,11 @@ fn choose_local(s: &mut State, tx: &mut Tx, folder: bool) {
         }
     };
     if folder {
-        tx.open_folder(options, selected)
+        tx.open_folder(options, move |s, result, tx| {
+            selected(s, result.map(|path| path.map(|p| vec![p])), tx)
+        })
     } else {
-        tx.open_file(options, selected)
+        tx.open_files(options, selected)
     }
 }
 
@@ -1338,7 +1350,7 @@ fn pin(s: &State, p: Style) -> El {
         let (key, label, symbol) = if folder {
             ("choose-folder", "Choose folder…", "folder")
         } else {
-            ("choose-file", "Choose file…", "file")
+            ("choose-file", "Choose files…", "file")
         };
         Button::new(label)
             .variant(B::Neutral)

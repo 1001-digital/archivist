@@ -263,48 +263,55 @@ fn pin_local_from_files() -> anyhow::Result<()> {
     let folder = home.path().join("My folder");
     fs::create_dir(&folder)?;
     let file = folder.join("My file.json");
+    let notes = home.path().join("Notes.txt");
     fs::write(&file, br#"{"test":1}"#)?;
-    for (i, (kind, path)) in [
-        ("choose-file", &file),
-        ("choose-file", &file),
-        ("choose-folder", &folder),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if i > 0 {
-            rt.click("pin");
-        }
-        rt.click(kind);
-        rt.resolve_file_dialog(Some(path.clone())).unwrap();
+    fs::write(&notes, "Edition notes")?;
+    let confirm = |rt: &mut rune::Runtime<State>, name: &str, count: usize| {
         rt.frame(0.);
+        assert!(rt.state.scan.is_none());
         rt.click("pin-local");
-        wait_for_io(&mut rt);
+        wait_for_io(rt);
         assert_eq!(rt.state.panel, crate::Panel::None, "{}", rt.state.notice);
         assert!(rt.state.tab == Tab::Files);
         assert!(rt.state.local_pin.is_none());
-        assert_eq!(rt.state.file_rows().len(), if i == 2 { 2 } else { 1 });
+        assert_eq!(rt.state.file_rows().len(), count);
         let selected = rt
             .state
             .file_rows()
             .iter()
             .find(|r| rt.state.file_table.is_selected(&r.id))
             .unwrap();
-        assert_eq!(
-            selected.file.name,
-            path.file_name().unwrap().to_str().unwrap()
-        );
-    }
+        assert_eq!(selected.file.name, name);
+    };
+    rt.click("choose-file");
+    assert!(rt.file_dialog_multiple());
+    rt.resolve_file_dialog_files(Some(vec![file.clone(), notes.clone()]))?;
+    rt.frame(0.);
+    assert!(rt.state.db.load()?.items.is_empty());
+    confirm(&mut rt, "Notes.txt", 2);
+
+    rt.click("pin");
+    rt.click("choose-file");
+    rt.resolve_file_dialog_files(Some(vec![file]))?;
+    confirm(&mut rt, "My file.json", 2);
+
+    rt.click("pin");
+    rt.click("choose-folder");
+    rt.resolve_file_dialog(Some(folder.clone()))?;
+    confirm(&mut rt, "My folder", 3);
     fs::remove_dir_all(&folder)?;
+    fs::remove_file(notes)?;
     let lib = worker.db.load()?;
-    assert_eq!(lib.items.len(), 2);
+    assert_eq!(lib.items.len(), 3);
     assert!(!serde_json::to_string(&lib)?.contains(&*home.path().to_string_lossy()));
     worker.reconcile(&lib, 0, |_| {})?;
     assert!(lib.items.iter().all(|e| worker.snap.ready(&e.work)));
     let cid = &lib.items[0].work.image;
-    let dir = &lib.items[1].work.image;
+    let notes_cid = &lib.items[1].work.image;
+    let dir = &lib.items[2].work.image;
     assert_eq!(worker.snap.files[cid].name, "My file.json");
     assert_eq!(daemon.node.cat(cid, 32)?, br#"{"test":1}"#);
+    assert_eq!(daemon.node.cat(notes_cid, 32)?, b"Edition notes");
     assert_eq!(daemon.node.list(dir)?[0].cid, *cid);
     drop(rt);
 
@@ -324,12 +331,13 @@ fn pin_local_from_files() -> anyhow::Result<()> {
     rt.click("copy-folder-cid");
     assert_eq!(rt.take_copy_request().as_deref(), Some(dir.as_str()));
     rt.click("Activity");
-    rt.click("cancel-1");
+    rt.click("cancel-2");
     rt.click("confirm");
     worker.reconcile(&worker.db.load()?, 0, |_| {})?;
     let pins = daemon.node.pins()?;
     assert!(!pins.contains_key(dir));
     assert_eq!(pins[cid], lib.tag);
+    assert_eq!(pins[notes_cid], lib.tag);
     Ok(())
 }
 
