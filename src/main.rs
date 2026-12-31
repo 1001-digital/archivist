@@ -23,7 +23,12 @@ fn key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('w') => tx.close_window(),
         Key::Command('k' | 'f') => s.show(Panel::Search, tx),
         Key::Command('n') => s.show(Panel::Account, tx),
-        Key::Left | Key::Right if s.panel == Panel::None && s.view_idx.is_some() => {
+        Key::Left | Key::Right
+            if s.panel == Panel::None
+                && s.view_idx.is_some()
+                && !tx.focus_within("navigation-tablist")
+                && !tx.focus_within("toggle-media") =>
+        {
             s.step(e.key == Key::Right)
         }
         Key::Command(',') => s.show(Panel::Settings, tx),
@@ -164,7 +169,59 @@ fn main() -> anyhow::Result<()> {
         } else {
             &[
                 ("gallery", |s: &mut State| s.tab = Tab::Gallery),
+                ("welcome", |s| s.tab = Tab::Collections),
                 ("activity", |s| s.tab = Tab::Activity),
+                ("jobs", |s| {
+                    s.sample();
+                    s.tab = Tab::Activity;
+                    s.lib.items[1].paused = true;
+                    let path = s.lib.items[3].work.image.clone();
+                    s.snap.pins[0].remove(&s.snap.files[&path].cid);
+                    s.snap.errors.insert(
+                        path,
+                        "Local node is offline. Check the node in Settings and try again."
+                            .to_owned(),
+                    );
+                }),
+                ("busy", |s| {
+                    s.sample();
+                    s.tab = Tab::Collections;
+                    s.importing = true;
+                    s.scan = Some(Default::default());
+                    s.progress = format!(
+                        "Reading artwork metadata · 28 of 50 · {}",
+                        "Collection ".repeat(20)
+                    );
+                }),
+                ("detail", |s| {
+                    s.sample();
+                    s.tab = Tab::Files;
+                    s.open_file(s.snap.files["Orbit"].clone());
+                }),
+                ("options", |s| {
+                    s.sample();
+                    s.view_idx = Some(0);
+                    s.panel = Panel::Artwork;
+                }),
+                ("remove", |s| {
+                    s.sample();
+                    s.view_idx = Some(0);
+                    s.confirm_remove(0);
+                }),
+                ("search", |s| {
+                    s.sample();
+                    s.panel = Panel::Search;
+                }),
+                ("long", |s| {
+                    s.sample();
+                    s.view_idx = Some(0);
+                    let w = &mut s.lib.items[0].work;
+                    w.title =
+                        "Untitled (from the series Variations on the Circle and the Line)".into();
+                    w.collection =
+                        "Long collection names should be legible across multiple lines".into();
+                    w.token.as_mut().unwrap().id = "1234567890".repeat(7);
+                }),
                 ("broken", |s| {
                     s.sample();
                     s.stat = Some(app::Stat::Broken);
@@ -207,6 +264,65 @@ fn main() -> anyhow::Result<()> {
                     s.sample();
                     s.tab = Tab::Collections
                 }),
+                ("manage", |s| {
+                    s.sample();
+                    s.tab = Tab::Collections;
+                    s.panel = Panel::Filter;
+                }),
+                ("managed", |s| {
+                    s.sample();
+                    s.tab = Tab::Collections;
+                    s.lib
+                        .hidden
+                        .insert(s.lib.items[0].work.contract().into(), "Orbit".into());
+                    s.lib
+                        .removed
+                        .insert(s.lib.items[1].work.contract().into(), "Field".into());
+                    s.panel = Panel::Filter;
+                }),
+                ("scope", |s| {
+                    s.sample();
+                    s.scope = Some(library::Source {
+                        title: "Orbit".into(),
+                        address: s.lib.items[0].work.contract().into(),
+                        account: false,
+                        multi: false,
+                    });
+                    s.panel = Panel::Scope;
+                }),
+                ("media", |s| {
+                    s.sample();
+                    s.lib.items[0].work.animation = "interactive".into();
+                    s.still = true;
+                    s.view_idx = Some(0);
+                }),
+                ("refresh", |s| {
+                    s.sample();
+                    s.tab = Tab::Collections;
+                    s.lib.active_account = "0x06d49c0000000000000000000000000000674f3f".into();
+                    s.lib.sources.push(library::Source {
+                        title: "studio.eth".into(),
+                        address: s.lib.active_account.clone(),
+                        account: true,
+                        multi: false,
+                    });
+                    s.lib.accounts.insert(
+                        s.lib.active_account.clone(),
+                        s.lib.items.iter().map(|e| e.work.key()).collect(),
+                    );
+                    s.panel = Panel::Refresh;
+                }),
+                ("sources", |s| {
+                    s.sample();
+                    s.tab = Tab::Collections;
+                    s.lib.sources.push(library::Source {
+                        title: "studio.eth".into(),
+                        address: "0x06d49c0000000000000000000000000000674f3f".into(),
+                        account: true,
+                        multi: false,
+                    });
+                    s.panel = Panel::Sources;
+                }),
                 ("collection", |s| {
                     s.sample();
                     s.tab = Tab::Collections;
@@ -216,6 +332,11 @@ fn main() -> anyhow::Result<()> {
                 ("viewer", |s| {
                     s.sample();
                     s.view_idx = Some(0)
+                }),
+                ("expanded", |s| {
+                    s.sample();
+                    s.view_idx = Some(0);
+                    s.panel = Panel::ExpandedArtwork;
                 }),
                 ("review", |s| {
                     s.sample();

@@ -1,4 +1,5 @@
 use super::*;
+use rune_kit_core::{Checkbox, SegmentedControl, Switch, headless::Dialog};
 
 const DIALOG_INSET: f32 = 16.;
 const VIEWER_BAR_HEIGHT: f32 = 56.;
@@ -7,149 +8,222 @@ fn dismiss(s: &mut State, _: &mut Tx) {
     s.back()
 }
 fn caption(t: &str, p: Style) -> El {
-    label(t, 13., 400., p.muted).wrap().w_full()
+    p.label(t, 13., 400., p.muted).wrap().w_full()
 }
 fn actions(p: Style, ok: &str, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    confirmation(p, ok, B::Submit, f)
+}
+fn confirmation(p: Style, ok: &str, variant: B, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     row()
         .w_full()
         .gap(12.)
         .center_y()
         .child(gap())
-        .child(btn(p, "cancel", "Cancel", dismiss))
-        .child(primary(p, "confirm", ok, f))
+        .child({
+            let cancel = action(p, "cancel", "Cancel", B::Ghost, Size::Regular, dismiss);
+            if matches!(variant, B::Danger) {
+                cancel.autofocus()
+            } else {
+                cancel
+            }
+        })
+        .child(action(p, "confirm", ok, variant, Size::Regular, f))
+}
+fn dialog_scroll(body: El) -> El {
+    col()
+        .key("dialog-scroll")
+        .w_full()
+        .shrink()
+        .min_h(0.)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(body)
 }
 fn stack() -> El {
     col().w_full().gap(14.)
 }
 fn settings(s: &State, p: Style) -> El {
-    let mut themes = row()
-        .w_full()
-        .gap(8.)
-        .center_y()
-        .child(label("Appearance", 14., 500., p.fg))
-        .child(gap());
-    for (i, t) in ["System", "Light", "Dark"].into_iter().enumerate() {
-        let mut b = btn(p, t, t, move |s, tx| {
-            s.lib.settings.theme = i as u8;
-            tx.set_color_scheme([ColorScheme::System, ColorScheme::Light, ColorScheme::Dark][i]);
-            s.save()
-        });
-        if i == s.lib.settings.theme as usize {
-            b = b.fill(p.soft)
-        }
-        themes = themes.child(b);
-    }
-    let mut a = scroll("preferences")
-        .gap(12.)
-        .child(themes)
-        .child(
-            press(p, "login", "Launch at login", |s, _| {
-                let enabled = !s.lib.settings.login;
-                match set_login_item(enabled) {
-                    Ok(_) => {
-                        s.lib.settings.login = enabled;
-                        s.save()
-                    }
-                    Err(e) => s.notice = format!("Login item: {e:?}"),
+    let themes = SegmentedControl::new(
+        &["System", "Light", "Dark"],
+        Some(usize::from(s.lib.settings.theme)),
+    )
+    .label("Appearance")
+    .segment_size(p.k.text_size(90.).min(156.), p.k.text_size(20.) + 12.)
+    .on_pick(|s: &mut State, i, tx| {
+        s.lib.settings.theme = i as u8;
+        tx.set_color_scheme([ColorScheme::System, ColorScheme::Light, ColorScheme::Dark][i]);
+        s.save()
+    })
+    .build(p.k)
+    .key("appearance");
+    let login = Switch::new(s.lib.settings.login)
+        .control_size(Size::Small)
+        .label("Launch at login")
+        .hide_label()
+        .on_toggle(|s: &mut State| {
+            let enabled = !s.lib.settings.login;
+            match set_login_item(enabled) {
+                Ok(_) => {
+                    s.lib.settings.login = enabled;
+                    s.save()
                 }
-            })
-            .w_full()
-            .h(30.)
-            .child(check(s, p, s.lib.settings.login))
-            .child(label("Launch at login", 14., 400., p.fg)),
-        )
+                Err(e) => s.notice = format!("Login item: {e:?}"),
+            }
+        })
+        .build(p.k)
+        .key("login");
+    let large = p.k.text_scale() > 1.3;
+    let setting = |label: &str, control: El| {
+        let text = p.label(label, 14., 500., p.fg);
+        if large && label == "Appearance" {
+            col().w_full().gap(8.).child(text).child(control)
+        } else {
+            row()
+                .w_full()
+                .center_y()
+                .child(text)
+                .child(gap())
+                .child(control)
+        }
+    };
+    let mut body = scroll("preferences")
+        .pt(3.)
+        .px(3.)
+        .gap(12.)
+        .child(setting("Appearance", themes))
+        .child(setting("Launch at login", login))
+        .child(caption(
+            "Appearance and login changes apply immediately.",
+            p,
+        ))
         .child(rule(p))
-        .child(label("IPFS nodes", 15., 550., p.fg));
-    for n in &s.snap.nodes {
-        a = a.child(caption(n, p))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(p.label("IPFS nodes", 16., 600., p.fg))
+                .child(gap())
+                .child(
+                    small(p, "sync", "Check nodes now", |s, _| s.retry())
+                        .disabled(!s.snap.pending.is_empty()),
+                ),
+        );
+    for node in &s.snap.nodes {
+        let color = if node.contains("offline") {
+            p.warning
+        } else {
+            p.muted
+        };
+        body = body.child(p.label(node, 13., 400., color).wrap().w_full())
     }
-    if let Some(n) = &s.node {
-        a = a.child(caption(
+    if let Some(node) = &s.node {
+        body = body.child(caption(
             &format!(
                 "{}   ·   {} peers   ·   {} stored",
-                n.0,
+                node.0,
                 s.snap.peers,
                 bytes(s.snap.bytes)
             ),
             p,
         ))
     }
-    let rpc_label = url::Url::parse(s.rpc.text.trim())
-        .ok()
-        .and_then(|u| {
-            u.host_str()
-                .map(|host| format!("Ethereum mainnet RPC   ·   {host}"))
-        })
-        .unwrap_or_else(|| "Ethereum mainnet RPC".into());
-    a = a
+    let folder = press(p, "folder", "Open data folder", |s, _| {
+        if let Err(e) = open::that(&s.root) {
+            s.notice = e.to_string()
+        }
+    })
+    .min_h(32.)
+    .help(s.root.display().to_string())
+    .child(icon(s, "folder", 16., p.accent))
+    .child(p.label("Open data folder", 14., 500., p.accent))
+    .child(icon(s, "arrow-up-right", 14., p.accent));
+    let quit = action(
+        p,
+        "quit",
+        "Quit Archivist",
+        B::Outline,
+        Size::Regular,
+        |_, tx| tx.quit(),
+    );
+    let utilities = if large {
+        col().child(row().child(folder)).child(row().child(quit))
+    } else {
+        row()
+            .w_full()
+            .center_y()
+            .child(folder)
+            .child(gap())
+            .child(quit)
+    };
+    body = body
         .child(field(
+            s,
             p,
             &s.external,
             "external",
-            "Optional local Kubo API, e.g. http://127.0.0.1:5001",
+            "http://127.0.0.1:5001",
             |s| &mut s.external,
-            |s, _| s.settings(),
+            save_connections,
         ))
         .child(caption(
-            "Only pins managed here sync across nodes. Other pins stay local.",
+            "Only pins managed by Archivist sync across nodes.",
             p,
         ))
         .child(rule(p))
-        .child(label(rpc_label, 14., 500., p.fg).w_full().truncate())
+        .child(p.label("Account discovery", 16., 600., p.fg))
         .child(field(
+            s,
             p,
             &s.rpc,
             "rpc",
-            "Ethereum mainnet RPC URL",
+            "HTTPS endpoint",
             |s| &mut s.rpc,
-            |s, _| s.settings(),
+            save_connections,
         ))
-        .child(label("EVM.NOW discovery API key", 14., 500., p.fg))
         .child(field(
+            s,
             p,
             &s.api,
             "api",
-            "Optional · session only",
+            "This session only",
             |s| &mut s.api,
-            |s, _| s.settings(),
+            save_connections,
         ))
         .child(caption(
-            "EVM.NOW and your RPC provider receive address lookups. The index key is optional.",
+            "EVM.NOW and your RPC provider receive address lookups.",
             p,
         ))
-        .child(rule(p))
-        .child(btn(p, "sync", "Check nodes now", |s, _| s.retry()))
-        .child(btn(p, "folder", "Open data folder", |s, _| {
-            let _ = open::that(&s.root);
-        }))
-        .child(btn(p, "quit", "Quit Archivist", |_, tx| tx.quit()));
-    stack()
-        .h(655.)
-        .child(a)
-        .child(actions(p, "Save", |s, _| s.settings()))
+        .child(utilities.gap(12.))
+        .child(el().h(4.));
+    stack().h(590.).child(body).child(rule(p)).child(actions(
+        p,
+        "Save connections",
+        save_connections,
+    ))
 }
-fn check(s: &State, p: Style, on: bool) -> El {
-    let b = el().size(17., 17.).radius(4.).center();
-    if on {
-        b.fill(p.fg).child(icon(s, "check", 13., p.bg))
-    } else {
-        b.border(1., p.muted)
+
+fn save_connections(s: &mut State, tx: &mut Tx) {
+    s.settings();
+    if let Some((key, _)) = &s.field_error {
+        tx.focus_in_and_reveal(*key, "input", true)
     }
 }
+
 fn source(s: &State, p: Style, f: &File, preview: &crate::preview::TextPreview) -> El {
     let count = preview.count();
     let page = preview.page;
-    let mut bar = row()
-        .w_full()
-        .center_y()
-        .gap(6.)
-        .child(label(
+    let mut bar = row().w_full().center_y().gap(6.).child(
+        p.label(
             if f.json() { "Metadata" } else { "HTML source" },
             14.,
-            520.,
+            600.,
             p.fg,
-        ))
-        .child(gap());
+        )
+        .grow(1.)
+        .min_w(0.)
+        .truncate(),
+    );
     if count > 1 {
         if page > 0 {
             bar = bar.child(glyph(
@@ -165,7 +239,7 @@ fn source(s: &State, p: Style, f: &File, preview: &crate::preview::TextPreview) 
                 },
             ));
         }
-        bar = bar.child(label(format!("{} / {count}", page + 1), 12., 400., p.muted));
+        bar = bar.child(p.label(format!("{} / {count}", page + 1), 12., 400., p.muted));
         if page + 1 < count {
             bar = bar.child(glyph(
                 s,
@@ -181,14 +255,15 @@ fn source(s: &State, p: Style, f: &File, preview: &crate::preview::TextPreview) 
             ));
         }
     }
-    bar = bar.child(btn(
+    bar = bar.child(glyph(
+        s,
         p,
+        "copy",
         "copy-source",
         if f.json() { "Copy JSON" } else { "Copy HTML" },
         |s, tx| {
             if let Some(t) = &s.file_text {
-                tx.copy(t.original.clone());
-                s.notice = "Copied to clipboard".into();
+                s.copy(tx, &t.original.clone());
             }
         },
     ));
@@ -205,7 +280,11 @@ fn source(s: &State, p: Style, f: &File, preview: &crate::preview::TextPreview) 
             .child(
                 text(preview.visible().to_owned())
                     .key("source-text")
-                    .font(TextStyle::new(13., 400.).mono().lh(20.))
+                    .font(
+                        TextStyle::new(p.k.text_size(13.), 400.)
+                            .mono()
+                            .lh(p.k.text_size(20.)),
+                    )
                     .color(p.fg)
                     .w_full()
                     .wrap_anywhere()
@@ -216,11 +295,12 @@ fn source(s: &State, p: Style, f: &File, preview: &crate::preview::TextPreview) 
 fn html(s: &State, p: Style, width: f32, available: f32) -> El {
     let player = s.file_player.as_ref().unwrap_or(&s.player);
     let title = s.file.as_ref().map_or_else(String::new, |f| short(&f.name));
-    let height = available - VIEWER_BAR_HEIGHT;
+    let bar_height = VIEWER_BAR_HEIGHT.max(p.k.text_size(32.) + 12.);
+    let height = available - bar_height;
     let online = player.network;
     let bar = row()
         .w_full()
-        .h(VIEWER_BAR_HEIGHT)
+        .h(bar_height)
         .px(12.)
         .center_y()
         .gap(5.)
@@ -230,19 +310,36 @@ fn html(s: &State, p: Style, width: f32, available: f32) -> El {
                 .px(6.)
                 .gap(3.)
                 .child(icon(s, "chevron-left", 13., p.muted))
-                .child(label("Back", 12., 400., p.muted)),
+                .child(p.label("Back", 12., 400., p.muted)),
         )
-        .child(label(title, 14., 520., p.fg).truncate().grow(1.).min_w(0.))
-        .child(btn(
-            p,
-            "html-access",
-            if online {
-                "HTTPS allowed"
-            } else {
-                "Offline only"
-            },
-            open(Panel::HtmlNetwork),
-        ))
+        .child(
+            p.label(title, 14., 600., p.fg)
+                .truncate()
+                .grow(1.)
+                .min_w(0.),
+        )
+        .child(
+            press(
+                p,
+                "html-access",
+                if online {
+                    "HTTPS allowed · Change network access"
+                } else {
+                    "Isolated · Change network access"
+                },
+                open(Panel::HtmlNetwork),
+            )
+            .min_h(32.)
+            .px(6.)
+            .help("Change network access")
+            .child(p.label(
+                if online { "HTTPS allowed" } else { "Isolated" },
+                14.,
+                500.,
+                p.fg,
+            ))
+            .child(icon(s, "chevron-right", 15., p.muted)),
+        )
         .child(glyph(
             s,
             p,
@@ -256,8 +353,8 @@ fn html(s: &State, p: Style, width: f32, available: f32) -> El {
             p,
             "maximize-2",
             "fullscreen-html",
-            "Fullscreen",
-            |_, tx| tx.toggle_full_screen(),
+            "Expand HTML",
+            State::toggle_expanded,
         ))
         .child(glyph(
             s,
@@ -270,24 +367,7 @@ fn html(s: &State, p: Style, width: f32, available: f32) -> El {
                 s.back();
             },
         ));
-    let body = if let Some(v) = &player.viewer {
-        v.element(width, height)
-    } else {
-        el().size(width, height).center().child(
-            label(
-                if player.error.is_empty() {
-                    "Opening interactive HTML…"
-                } else {
-                    &player.error
-                },
-                14.,
-                400.,
-                p.muted,
-            )
-            .wrap()
-            .w(width * 0.8),
-        )
-    };
+    let body = html_media(s, p, width, height);
     col()
         .key("html-view")
         .modal(true, |s: &mut State| s.back())
@@ -299,83 +379,115 @@ fn html(s: &State, p: Style, width: f32, available: f32) -> El {
         .child(bar)
         .child(body)
 }
+pub(super) fn html_media(s: &State, p: Style, width: f32, height: f32) -> El {
+    let player = s.file_player.as_ref().unwrap_or(&s.player);
+    if let Some(v) = &player.viewer {
+        v.element(width, height)
+    } else {
+        el().size(width, height).center().child(
+            p.label(
+                if player.error.is_empty() {
+                    "Opening interactive HTML…"
+                } else {
+                    &player.error
+                },
+                14.,
+                400.,
+                if player.error.is_empty() {
+                    p.muted
+                } else {
+                    p.danger
+                },
+            )
+            .wrap()
+            .w(width * 0.8),
+        )
+    }
+}
+
 fn detail(s: &State, p: Style, f: &File) -> El {
     let cid = f.cid.clone();
-    let mut a = stack()
+    let format = if f.dir {
+        "Directory"
+    } else if f.json() {
+        "JSON"
+    } else if f.html() {
+        "HTML"
+    } else {
+        f.image_type().unwrap_or("File")
+    };
+    let mut details = stack()
         .child(
-            row()
+            p.label(&f.name, 16., 600., p.fg)
+                .wrap_anywhere()
                 .w_full()
-                .center_y()
-                .gap(12.)
-                .child(
-                    label(
-                        if f.name == cid {
-                            short(&cid)
-                        } else {
-                            f.name.clone()
-                        },
-                        18.,
-                        550.,
-                        p.fg,
-                    )
-                    .truncate()
-                    .grow(1.)
-                    .min_w(0.),
-                )
-                .child(label(
-                    format!(
-                        "{}   ·   {}",
-                        if f.dir {
-                            "Directory"
-                        } else if f.json() {
-                            "JSON"
-                        } else if f.html() {
-                            "HTML"
-                        } else {
-                            "File"
-                        },
-                        bytes(f.size)
-                    ),
-                    13.,
-                    400.,
-                    p.muted,
-                )),
+                .selectable(true),
         )
         .child(
-            row()
-                .w_full()
-                .center_y()
-                .child(
-                    label(&cid, 12., 400., p.muted)
-                        .grow(1.)
-                        .min_w(0.)
-                        .truncate()
-                        .selectable(true),
+            rune_kit_core::DescriptionList::new()
+                .label("File details")
+                .selectable(true)
+                .item(
+                    "Format",
+                    if f.image_type().is_some() {
+                        format.to_uppercase()
+                    } else {
+                        format.to_owned()
+                    },
                 )
-                .child(glyph(s, p, "copy", "copy", "Copy CID", move |s, tx| {
-                    tx.copy(cid.clone());
-                    s.notice = "CID copied".into()
-                })),
+                .item("Size", bytes(f.size))
+                .item_el(
+                    "Content ID",
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(8.)
+                        .child(
+                            text(&cid)
+                                .font(p.k.ty.mono)
+                                .color(p.fg)
+                                .selectable(true)
+                                .wrap_anywhere()
+                                .grow(1.)
+                                .min_w(0.),
+                        )
+                        .child(glyph(
+                            s,
+                            p,
+                            "copy",
+                            "copy",
+                            "Copy full CID",
+                            move |s, tx| s.copy(tx, &cid),
+                        )),
+                )
+                .build(p.k),
         );
-    if let Some(t) = &s.file_text {
-        a = a.h(650.).child(source(s, p, f, t));
-    } else if f.html() && !s.previewing {
-        a = a.child(primary(p, "play-html", "Play HTML", |s, _| {
+    if s.file_text.is_none() && f.html() && !s.previewing {
+        details = details.child(row().child(primary(p, "play-html", "Play HTML", |s, _| {
             s.play_html(false)
-        }));
+        })));
     }
     if !s.file_message.is_empty() {
-        a = a.child(caption(&s.file_message, p));
+        details = details.child(caption(&s.file_message, p).key("file-message"));
     }
     if let Some(i) = s.images.get(&f.cid) {
-        a = a.child(
-            el().w_full()
+        details = details.child(
+            el().key("file-preview")
+                .w_full()
                 .h(168.)
                 .shrink()
                 .min_h(0.)
                 .pixels_fit(i.image.pixels(), SurfaceFit::Fit),
         )
     }
+    let a = if let Some(t) = &s.file_text {
+        stack()
+            .h(650.)
+            .child(dialog_scroll(details).max_h(220.))
+            .child(source(s, p, f, t).key("file-source"))
+    } else {
+        stack().child(dialog_scroll(details))
+    };
     if s.previewing {
         return a.child(actions(
             p,
@@ -383,7 +495,7 @@ fn detail(s: &State, p: Style, f: &File) -> El {
             |s, _| s.pin_file(),
         ));
     }
-    let mut r = row().w_full().center_y().gap(10.);
+    let mut r = row().key("file-actions").w_full().center_y().gap(10.);
     let direct = s.lib.items.iter().position(|e| {
         e.work.token.is_none()
             && (e.work.fingerprint == f.cid
@@ -405,26 +517,23 @@ fn detail(s: &State, p: Style, f: &File) -> El {
         })
         .or_else(|| direct.filter(|&i| s.snap.is_art(&s.lib.items[i].work)));
     if let Some(i) = artwork {
-        r = r.child(btn(
-            p,
-            "go-art",
-            if s.view_idx.is_some() {
-                "Back to artwork"
-            } else {
-                "Show artwork"
-            },
-            move |s, _| {
-                if s.view_idx.is_some() {
-                    s.back();
-                } else {
-                    s.goto(Tab::Gallery);
-                    s.open_art(i)
-                }
-            },
-        ))
+        r = r.child(if s.view_idx.is_some() {
+            back_link(s, p, "go-art", "Back to artwork", dismiss)
+        } else {
+            navigation(s, p, "go-art", "Show artwork", move |s, _| {
+                s.goto(Tab::Gallery);
+                s.open_art(i)
+            })
+        })
     }
     if let Some(i) = direct {
-        r = r.child(btn(p, "unpin", "Unpin", move |s, _| s.confirm_remove(i)))
+        r = r.child(
+            press(p, "unpin", "Unpin…", move |s, _| s.confirm_remove(i))
+                .min_h(32.)
+                .px(6.)
+                .child(icon(s, "pin-off", 16., p.danger))
+                .child(p.label("Unpin…", 14., 500., p.danger)),
+        )
     } else if artwork.is_none() {
         r = r.child(btn(p, "manage", "Pin across nodes", |s, _| s.pin_file()))
     }
@@ -438,73 +547,77 @@ fn detail(s: &State, p: Style, f: &File) -> El {
 }
 fn scope(s: &State, p: Style) -> El {
     let Some(src) = &s.scope else { return el() };
-    let account = src.account;
-    let mut a = stack()
-        .child(label(short(&src.title), 19., 550., p.fg))
-        .child(caption(
-            &format!(
-                "Ethereum   ·   {}   ·   {}",
-                short(&src.address),
-                if account {
-                    "Account"
-                } else if src.multi {
-                    "ERC-1155"
-                } else {
-                    "ERC-721"
-                }
-            ),
-            p,
-        ));
-    if account {
-        a=a.child(caption("Review public holdings before pinning. No wallet connection or signature required.",p))
-            .child(actions(p,"Find artworks",|s,_|s.scan(s.scope.clone().unwrap(),false)));
+    let mode = SegmentedControl::new(&["Account", "Collection"], Some(usize::from(!src.account)))
+        .label("Import as")
+        .segment_key(0, "scope-account")
+        .segment_key(1, "scope-collection")
+        .segment_size(p.k.text_size(108.), p.k.text_size(20.) + 12.)
+        .on_pick(|s: &mut State, index, _| {
+            if let Some(source) = &mut s.scope {
+                source.account = index == 0;
+                s.field_error = None;
+                s.notice.clear();
+            }
+        })
+        .build(p.k)
+        .key("switch-mode");
+    let submit = |s: &mut State, _: &mut Tx| {
+        if let Some(source) = s.scope.clone() {
+            let manual = !source.account && !s.ids.text.trim().is_empty();
+            s.scan(source, manual)
+        }
+    };
+    let mut body = stack()
+        .child(
+            p.label(&src.title, 17., 600., p.fg)
+                .w_full()
+                .wrap_anywhere(),
+        )
+        .child(
+            text(&src.address)
+                .font(p.k.ty.mono)
+                .color(p.muted)
+                .w_full()
+                .wrap_anywhere()
+                .selectable(true),
+        )
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(10.)
+                .child(p.label("Import as", 14., 500., p.fg))
+                .child(gap())
+                .child(mode),
+        );
+    let ok = if src.account {
+        body = body.child(caption("Review the artworks held by this address before pinning. No wallet connection or signature is required.",p));
+        "Find artworks"
     } else {
-        a = a
+        let standard = if src.multi { "ERC-1155" } else { "ERC-721" };
+        body = body
             .child(field(
+                s,
                 p,
                 &s.ids,
                 "token-ids",
-                "Token IDs or ranges, e.g. 42, 118, 200-250",
+                "42, 118, 200-250",
                 |s| &mut s.ids,
-                |s, _| s.scan(s.scope.clone().unwrap(), !s.ids.text.trim().is_empty()),
+                submit,
             ))
             .child(caption(
-                "Enter IDs to review a selection, or browse all tokens to pin the collection.",
+                &format!("Leave blank to review the entire {standard} collection."),
                 p,
-            ))
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .child(btn(p, "cancel", "Cancel", dismiss))
-                    .child(gap())
-                    .child(primary(
-                        p,
-                        "scan-selected",
-                        if s.ids.text.trim().is_empty() {
-                            "Review entire collection"
-                        } else {
-                            "Review selected IDs"
-                        },
-                        |s, _| s.scan(s.scope.clone().unwrap(), !s.ids.text.trim().is_empty()),
-                    )),
-            )
-    }
-    let src = src.clone();
-    a.child(btn(
-        p,
-        "switch-mode",
-        if account {
-            "Treat as a collection"
+            ));
+        if s.ids.text.trim().is_empty() {
+            "Review entire collection"
         } else {
-            "Import this contract’s holdings"
-        },
-        move |s, _| {
-            let mut target = src.clone();
-            target.account = !target.account;
-            s.scope = Some(target)
-        },
-    ))
+            "Review selected IDs"
+        }
+    };
+    stack()
+        .child(dialog_scroll(body))
+        .child(actions(p, ok, submit))
 }
 fn review(s: &State, p: Style) -> El {
     if s.scan.is_some() {
@@ -523,29 +636,35 @@ fn review(s: &State, p: Style) -> El {
     }
     let r = &s.review;
     let Some(src) = &r.source else {
-        return stack().child(btn(p, "try-again", "Back to Pin", open(Panel::Pin)));
+        return row().child(back_link(
+            s,
+            p,
+            "try-again",
+            "Back to Pin",
+            open(Panel::Pin),
+        ));
     };
     let hidden = r.rows.iter().filter(|w| !w.spam.is_empty()).count();
-    let mut list = scroll("review")
-        .gap(6.)
-        .child(caption(
-            &format!(
-                "{}   ·   {} to review   ·   {} saved   ·   {} unavailable",
-                short(&src.title),
-                r.rows.len(),
-                r.old,
-                r.failed.len()
-            ),
-            p,
-        ))
-        .child(caption(&r.notes, p));
+    let mut list = col().w_full().gap(6.).child(caption(
+        &format!(
+            "{}   ·   {} to review   ·   {} saved   ·   {} unavailable",
+            short(&src.title),
+            r.rows.len(),
+            r.old,
+            r.failed.len()
+        ),
+        p,
+    ));
+    if !r.notes.is_empty() {
+        list = list.child(caption(&r.notes, p));
+    }
     if !r.failed.is_empty() {
-        list = list.child(btn(
+        list = list.child(row().child(small(
             p,
             "retry-metadata",
             "Retry unavailable tokens",
             |s, _| s.retry_metadata(),
-        ))
+        )))
     }
     if r.removed > 0 {
         list = list.child(caption(
@@ -557,50 +676,96 @@ fn review(s: &State, p: Style) -> El {
         ))
     }
     if hidden > 0 {
-        list = list.child(btn(
-            p,
-            "spam",
-            &format!(
-                "{} suspected spam ({hidden})",
-                if r.hidden { "Hide" } else { "Review" }
-            ),
-            |s, tx| {
-                s.review.hidden = !s.review.hidden;
-                s.review.page = 0;
-                tx.scroll_to_instant("review", 0., 0.);
-                s.load_thumbs()
-            },
-        ))
+        let selected_spam = r
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(i, w)| !w.spam.is_empty() && r.selected.contains(i))
+            .count();
+        let title = if !r.hidden && selected_spam != 0 {
+            format!("Show suspected spam ({hidden} · {selected_spam} selected)")
+        } else {
+            format!("Show suspected spam ({hidden})")
+        };
+        list = list.child(
+            row()
+                .center_y()
+                .w_full()
+                .gap(12.)
+                .py(2.)
+                .child(p.label(&title, 14., 500., p.fg).grow(1.).min_w(0.).wrap())
+                .child(
+                    Switch::new(r.hidden)
+                        .label(title)
+                        .hide_label()
+                        .control_size(Size::Small)
+                        .on_toggle_tx(|s: &mut State, tx| {
+                            s.review.hidden = !s.review.hidden;
+                            s.review.page = 0;
+                            tx.scroll_to_instant("review", 0., 0.);
+                            s.load_thumbs()
+                        })
+                        .build(p.k)
+                        .min_h(if p.k.touch_controls() { 44. } else { 28. })
+                        .key("spam"),
+                ),
+        );
     }
     let groups = r.groups();
     let mut offset = 0;
-    let total = groups.values().map(Vec::len).sum::<usize>() + r.failed.len();
+    let visible: Vec<_> = groups.values().flatten().copied().collect();
+    let total = visible.len() + r.failed.len();
     let page = r.page.min(total.saturating_sub(1) / 50);
     let known: HashSet<_> = s.lib.items.iter().map(|e| e.work.key()).collect();
-    for ((group, _), keys) in groups {
+    for ((group, contract), keys) in groups {
+        let group = if !group.is_empty() {
+            group
+        } else if !contract.is_empty() {
+            contract
+        } else {
+            "Untitled collection"
+        };
         let start = offset;
         offset += keys.len();
         if offset <= page * 50 || start >= (page + 1) * 50 {
             continue;
         }
-        let selected = keys.iter().all(|i| r.selected.contains(i));
+        let checked = keys.iter().filter(|i| r.selected.contains(i)).count();
+        let selected = checked == keys.len();
         let set = keys.clone();
-        list = list.child(rule(p)).child(
-            press(p, format!("collection-{}", keys[0]), group, move |s, _| {
-                for &i in &set {
-                    if selected {
-                        s.review.selected.remove(&i);
-                    } else {
-                        s.review.selected.insert(i);
-                    }
-                }
-            })
-            .h(38.)
+        let label = row()
             .w_full()
-            .gap(10.)
-            .child(check(s, p, selected))
-            .child(label(group, 14., 600., p.fg).truncate().grow(1.).min_w(0.))
-            .child(label(keys.len().to_string(), 13., 400., p.muted)),
+            .center_y()
+            .gap(8.)
+            .child(
+                p.label(group, 14., 600., p.fg)
+                    .truncate()
+                    .grow(1.)
+                    .min_w(0.),
+            )
+            .child(p.label(format!("{checked} of {}", keys.len()), 13., 400., p.muted));
+        list = list.child(rule(p)).child(
+            Checkbox::new(selected)
+                .indeterminate(checked > 0 && !selected)
+                .label(group)
+                .content(label)
+                .on_toggle(move |s: &mut State| {
+                    for &i in &set {
+                        if selected {
+                            s.review.selected.remove(&i);
+                        } else {
+                            s.review.selected.insert(i);
+                        }
+                    }
+                })
+                .build(p.k)
+                .key(format!("collection-{}", keys[0]))
+                .w_full()
+                .px(8.)
+                .py(10.)
+                .fill(p.k.c.layer_01)
+                .radius(6.)
+                .hover(p.k.c.hover),
         );
         for i in keys
             .into_iter()
@@ -614,30 +779,54 @@ fn review(s: &State, p: Style) -> El {
                 "New version · keeps the original".into()
             } else {
                 format!(
-                    "#{}   ·   {} IPFS links",
+                    "#{}   ·   {}",
                     w.token.as_ref().unwrap().id,
-                    w.paths.len()
+                    collections::count(w.paths.len(), "IPFS link")
                 )
             };
-            list = list.child(
-                press(p, format!("select-{i}"), &w.title, move |s, _| {
-                    if !s.review.selected.remove(&i) {
-                        s.review.selected.insert(i);
-                    }
-                })
-                .h(52.)
-                .px(10.)
-                .gap(12.)
+            let item = row()
                 .w_full()
-                .child(check(s, p, r.selected.contains(&i)))
-                .child(thumb(s, p, &w.image, 39., true))
+                .center_y()
+                .gap(12.)
+                .child(thumb(s, p, &w.image, 40., true))
                 .child(
                     col()
                         .grow(1.)
                         .min_w(0.)
-                        .child(label(&w.title, 14., 500., p.fg).truncate())
-                        .child(label(sub, 12., 400., p.muted).truncate()),
-                ),
+                        .gap(2.)
+                        .child(p.label(&w.title, 14., 500., p.fg).truncate())
+                        .child(
+                            p.label(
+                                &sub,
+                                13.,
+                                400.,
+                                if w.spam.is_empty() {
+                                    p.muted
+                                } else {
+                                    p.warning
+                                },
+                            )
+                            .wrap_anywhere()
+                            .w_full(),
+                        ),
+                );
+            list = list.child(
+                Checkbox::new(r.selected.contains(&i))
+                    .label(&w.title)
+                    .description(sub)
+                    .content(item)
+                    .on_toggle(move |s: &mut State| {
+                        if !s.review.selected.remove(&i) {
+                            s.review.selected.insert(i);
+                        }
+                    })
+                    .build(p.k)
+                    .key(format!("select-{i}"))
+                    .w_full()
+                    .px(8.)
+                    .py(6.)
+                    .radius(6.)
+                    .hover(p.k.c.hover),
             )
         }
     }
@@ -647,104 +836,141 @@ fn review(s: &State, p: Style) -> El {
         .skip((page * 50).saturating_sub(offset))
         .take(((page + 1) * 50).saturating_sub(offset.max(page * 50)))
     {
-        list = list.child(caption(f, p))
+        list = list.child(p.label(f, 13., 400., p.danger).wrap_anywhere().w_full())
+    }
+    let selected = visible.iter().filter(|i| r.selected.contains(i)).count();
+    let all = !visible.is_empty() && selected == visible.len();
+    let select = Checkbox::new(all)
+        .label("Select all visible")
+        .indeterminate(selected > 0 && !all)
+        .disabled(visible.is_empty())
+        .on_toggle(move |s: &mut State| {
+            for &i in &visible {
+                if all {
+                    s.review.selected.remove(&i);
+                } else {
+                    s.review.selected.insert(i);
+                }
+            }
+        })
+        .build(p.k)
+        .key("all");
+    let mut controls = row().w_full().center_y().gap(10.).child(select);
+    if !r.selected.is_empty() && (!all || selected != r.selected.len()) {
+        controls = controls.child(
+            action(p, "clear", "Clear", B::Ghost, Size::Small, |s, _| {
+                s.review.selected.clear()
+            })
+            .label("Clear all selections"),
+        );
     }
     stack()
-        .h(630.)
-        .child(paginated(list, p, page, total, 50, |s, i| {
-            s.review.page = i
-        }))
-        .child(
-            row()
-                .w_full()
-                .gap(4.)
-                .center_y()
-                .child(btn(p, "clear", "Clear", |s, _| s.review.selected.clear()))
-                .child(btn(p, "all", "Select all visible", |s, _| {
-                    for (i, w) in s.review.rows.iter().enumerate() {
-                        if s.review.hidden || w.spam.is_empty() {
-                            s.review.selected.insert(i);
-                        }
-                    }
-                }))
-                .child(gap())
-                .child(primary(
-                    p,
-                    "import",
-                    &if r.selected.is_empty() {
-                        "Save source".into()
-                    } else {
-                        if r.selected.len() == 1 {
-                            "Save 1 artwork".to_owned()
-                        } else {
-                            format!("Save {} artworks", r.selected.len())
-                        }
-                    },
-                    |s, _| s.accept(),
-                )),
-        )
+        .max_h(630.)
+        .child(paginated(
+            dialog_scroll(list).key("review"),
+            p,
+            page,
+            total,
+            50,
+            |s, i| s.review.page = i,
+        ))
+        .child(rule(p))
+        .child(controls.child(gap()).child(primary(
+            p,
+            "import",
+            &match r.selected.len() {
+                0 => "Save source".into(),
+                n if p.k.text_scale() > 1.5 => format!("Save {n}"),
+                n => format!("Save {}", collections::count(n, "artwork")),
+            },
+            |s, _| s.accept(),
+        )))
 }
 fn sources(s: &State, p: Style) -> El {
-    let mut a = scroll("sources")
-        .gap(10.)
-        .child(btn(p, "all-accounts", "All accounts", |s, _| {
+    let current = s.active_source().or_else(|| {
+        s.lib
+            .sources
+            .iter()
+            .find(|src| s.tab == Tab::Gallery && !src.account && src.address == s.filter)
+    });
+    let choice = |target: El, title: &str, subtitle: Option<String>, selected: bool| {
+        let mut name = row().w_full().center_y().gap(8.).child(
+            p.label(title, 15., 500., p.fg)
+                .shrink()
+                .min_w(0.)
+                .truncate(),
+        );
+        let mut target = target
+            .min_h(44.)
+            .px(8.)
+            .py(8.)
+            .focus_ring(2., -2., p.k.c.border_focus);
+        if selected {
+            target = target.current(Current::True);
+            name = name.child(
+                icon(s, "check", p.k.text_size(17.).min(24.), p.accent).key("current-source"),
+            );
+        }
+        let mut text = col().grow(1.).min_w(0.).gap(2.).child(name);
+        if let Some(subtitle) = subtitle {
+            text = text.child(p.label(subtitle, 13., 400., p.muted).w_full().truncate());
+        }
+        target.child(text)
+    };
+    let mut list = col().w_full().gap(4.).child(choice(
+        press(p, "all-accounts", "All accounts", |s, _| {
             s.select_account(String::new())
-        }))
-        .child(rule(p));
+        })
+        .w_full(),
+        "All accounts",
+        None,
+        current.is_none(),
+    ));
     if s.lib.sources.is_empty() {
-        a = a.child(caption(
+        list = list.child(caption(
             "Add an Ethereum address or ENS name to get started.",
             p,
-        ))
+        ));
     }
-    for (i, src) in s.lib.sources.iter().cloned().enumerate() {
-        let title = short(&src.title);
+    for (i, src) in s.lib.sources.iter().enumerate() {
         let address = src.address.clone();
         let account = src.account;
-        a = a
-            .child(
-                row()
-                    .w_full()
-                    .h(56.)
-                    .gap(8.)
-                    .center_y()
-                    .child(
-                        col()
-                            .role("button")
-                            .key(format!("source-{i}"))
-                            .label(&title)
-                            .focusable(true)
-                            .on_press(move |s: &mut State| {
-                                if account {
-                                    s.select_account(address.clone())
-                                } else {
-                                    s.lib.active_account.clear();
-                                    s.open_collection(&address)
-                                }
-                            })
-                            .grow(1.)
-                            .min_w(0.)
-                            .child(label(title, 15., 500., p.fg).truncate())
-                            .child(label(
-                                format!(
-                                    "{}   ·   {}",
-                                    if src.account { "Account" } else { "Collection" },
-                                    short(&src.address)
-                                ),
-                                13.,
-                                400.,
-                                p.muted,
-                            )),
-                    )
-                    .child(btn(p, &format!("refresh-{i}"), "Refresh", move |s, _| {
-                        s.refresh(src.clone())
-                    })),
-            )
-            .child(rule(p))
+        let kind = if account { "Account" } else { "Collection" };
+        let target = press(
+            p,
+            format!("source-{i}"),
+            format!("{} · {kind}", src.title),
+            move |s, _| {
+                if account {
+                    s.select_account(address.clone())
+                } else {
+                    s.lib.active_account.clear();
+                    s.open_collection(&address)
+                }
+            },
+        )
+        .grow(1.)
+        .min_w(0.);
+        let entry = choice(
+            target,
+            &short(&src.title),
+            Some(format!("{kind}   ·   {}", short(&src.address))),
+            current == Some(src),
+        );
+        let refresh = src.clone();
+        list = list.child(rule(p)).child(
+            row().w_full().center_y().gap(8.).child(entry).child(
+                btn(p, &format!("refresh-{i}"), "Refresh", move |s, _| {
+                    s.refresh(refresh.clone())
+                })
+                .label(format!("Refresh {}", src.title))
+                .disabled(s.scan.is_some()),
+            ),
+        );
     }
     stack()
-        .h(395.)
-        .child(a)
+        .child(dialog_scroll(list).key("source-list").max_h(340.))
+        .child(rule(p))
         .child(actions(p, "Add account", open(Panel::Account)))
 }
 fn refresh_options(s: &State, p: Style) -> El {
@@ -765,67 +991,130 @@ fn refresh_options(s: &State, p: Style) -> El {
             )
         })
         .unwrap_or_else(|| "No recent check".to_owned());
-    stack()
-        .child(label(format!("{}   ·   {count}",short(&source.title)),16.,540.,p.fg).w_full().truncate())
-        .child(caption(&format!("{last}. Refresh reuses results for five minutes."),p))
+    let check =
+        "Check ownership now and fetch metadata for new or changed tokens and missing media.";
+    let force = "Reread metadata for every token. This can take several minutes and use significant RPC quota. Saved versions stay in your library.";
+    let content = col()
+        .w_full()
+        .gap(6.)
+        .child(
+            p.label(
+                format!("{}   ·   {count}", short(&source.title)),
+                16.,
+                600.,
+                p.fg,
+            )
+            .w_full()
+            .truncate(),
+        )
+        .child(caption(
+            &format!("{last}. Refresh reuses results for five minutes."),
+            p,
+        ))
+        .child(el().h(4.))
         .child(rule(p))
-        .child(label("Check now",15.,540.,p.fg))
-        .child(caption("Check ownership now. Fetch metadata only for new works, changed token URLs and missing media.",p))
-        .child(label("Force refresh",15.,540.,p.fg))
-        .child(caption("Check ownership and reread metadata for every token, even if its URL is unchanged. Large accounts can take several minutes and use significant RPC quota. Saved versions stay in your library.",p))
-        .child(row().w_full().gap(10.).center_y()
-            .child(btn(p,"cancel","Cancel",dismiss))
-            .child(gap())
-            .child(btn(p,"force-refresh","Force refresh",|s,_|s.refresh_now(true)))
-            .child(primary(p,"check-now","Check now",|s,_|s.refresh_now(false))))
+        .child(
+            option_row(p, "check-now", "Check now", check, |s, _| {
+                s.refresh_now(false)
+            })
+            .child(icon(s, "refresh-cw", 17., p.muted)),
+        )
+        .child(rule(p))
+        .child(
+            option_row(p, "force-refresh", "Force refresh", force, |s, _| {
+                s.refresh_now(true)
+            })
+            .child(icon(s, "refresh-cw", 17., p.warning)),
+        );
+    stack()
+        .child(dialog_scroll(content))
+        .child(row().w_full().child(gap()).child(action(
+            p,
+            "cancel",
+            "Cancel",
+            B::Ghost,
+            Size::Regular,
+            dismiss,
+        )))
 }
 
 fn collection_options(s: &State, p: Style) -> El {
-    stack()
+    col()
+        .w_full()
+        .gap(6.)
         .child(
-            label(s.lib.name(&s.action_contract), 17., 540., p.fg)
+            p.label(s.lib.name(&s.action_contract), 17., 600., p.fg)
                 .w_full()
-                .truncate(),
+                .wrap_anywhere(),
         )
-        .child(label(&s.action_contract, 13., 400., p.muted).selectable(true))
-        .child(rule(p))
-        .child(caption(
-            "Hide this collection across accounts. Its IPFS files stay pinned.",
-            p,
-        ))
         .child(
-            row()
+            text(&s.action_contract)
+                .font(p.k.ty.mono)
+                .color(p.muted)
+                .wrap_anywhere()
                 .w_full()
-                .center_y()
-                .child(btn(
-                    p,
-                    "remove-collection",
-                    "Remove…",
-                    open(Panel::DropCollection),
-                ))
-                .child(gap())
-                .child(primary(p, "hide-collection", "Hide collection", |s, _| {
-                    s.hide_collection(false)
-                })),
+                .selectable(true),
+        )
+        .child(el().h(4.))
+        .child(rule(p))
+        .child(
+            option_row(
+                p,
+                "hide-collection",
+                "Hide collection",
+                "Hide across all accounts and keep the files pinned.",
+                |s, _| s.hide_collection(false),
+            )
+            .child(icon(s, "eye-off", 17., p.muted)),
+        )
+        .child(rule(p))
+        .child(
+            option_row(
+                p,
+                "remove-collection",
+                "Remove collection…",
+                "Remove all versions and unpin files used only by this collection.",
+                open(Panel::DropCollection),
+            )
+            .child(icon(s, "chevron-right", 16., p.muted)),
         )
 }
 
 fn manage_collections(s: &State, p: Style) -> El {
-    let mut list = scroll("filters")
-        .gap(10.)
-        .child(btn(p, "all", "Show all accounts", |s, _| {
-            s.select_account(String::new())
-        }))
-        .child(rule(p));
+    let mut list = col().w_full().gap(10.);
     if s.lib.hidden.is_empty() && s.lib.removed.is_empty() {
-        let help = "Use the menu beside a collection to hide or remove it. Hidden collections keep their pins.";
-        list = list.child(caption(help, p).key("manage-help"));
+        list = list.child(
+            col()
+                .w_full()
+                .gap(6.)
+                .key("manage-help")
+                .child(
+                    p.label("No hidden or removed collections", 15., 500., p.fg)
+                        .w_full()
+                        .wrap(),
+                )
+                .child(caption(
+                    "Use the … menu to hide or remove a collection. Hiding keeps its pins.",
+                    p,
+                )),
+        );
     }
     for (removed, entries) in [(false, &s.lib.hidden), (true, &s.lib.removed)] {
+        if entries.is_empty() {
+            continue;
+        }
+        let (heading, label) = if removed {
+            ("Removed", "Allow import")
+        } else {
+            ("Hidden", "Show")
+        };
+        let mut group = col()
+            .w_full()
+            .gap(4.)
+            .key(heading)
+            .child(p.label(heading, 14., 600., p.muted));
         for (id, title) in entries {
             let contract = id.clone();
-            let status = if removed { "Removed" } else { "Hidden" };
-            let action = if removed { "Allow import" } else { "Show" };
             let restore = move |s: &mut State, _: &mut Tx| {
                 if removed {
                     s.lib.removed.remove(&contract);
@@ -841,65 +1130,191 @@ fn manage_collections(s: &State, p: Style) -> El {
             let name = col()
                 .grow(1.)
                 .min_w(0.)
-                .child(label(title, 15., 500., p.fg).truncate())
-                .child(label(
-                    format!("{}   ·   {status}", short(id)),
-                    13.,
-                    400.,
-                    p.muted,
-                ));
-            list = list
+                .gap(2.)
                 .child(
-                    row()
-                        .key(format!("entry-{id}"))
+                    p.label(title, 15., 500., p.fg)
                         .w_full()
-                        .center_y()
-                        .child(name)
-                        .child(btn(p, &format!("restore-{id}"), action, restore)),
+                        .truncate()
+                        .help(title.clone()),
                 )
-                .child(rule(p).key(format!("line-{id}")));
+                .child(
+                    text(short(id))
+                        .font(p.k.ty.mono)
+                        .color(p.muted)
+                        .w_full()
+                        .truncate()
+                        .help(id.clone()),
+                );
+            group = group.child(rule(p).key(format!("line-{id}"))).child(
+                row()
+                    .key(format!("entry-{id}"))
+                    .w_full()
+                    .center_y()
+                    .gap(12.)
+                    .py(4.)
+                    .child(name)
+                    .child(
+                        press(
+                            p,
+                            format!("restore-{id}"),
+                            format!("{label} {title}"),
+                            restore,
+                        )
+                        .min_h(32.)
+                        .px(8.)
+                        .focus_ring(2., -2., p.k.c.border_focus)
+                        .child(p.label(label, 14., 500., p.accent)),
+                    ),
+            );
         }
+        list = list.child(group);
     }
-    stack().h(370.).child(list)
+    if !s.lib.active_account.is_empty() {
+        list = list.child(rule(p)).child(
+            option_row(p, "all", "Show all accounts", "", |s, _| {
+                s.select_account(String::new())
+            })
+            .child(icon(s, "chevron-right", 16., p.muted)),
+        );
+    }
+    stack().child(dialog_scroll(list).key("filters").max_h(370.))
 }
 
-pub(super) fn panel(s: &State, p: Style, w: f32, h: f32) -> El {
+fn pin(s: &State, p: Style) -> El {
+    let footer = if s.scan.is_some() {
+        row()
+            .w_full()
+            .center_y()
+            .gap(12.)
+            .child(
+                p.label(&s.progress, 13., 400., p.muted)
+                    .truncate()
+                    .grow(1.)
+                    .min_w(0.),
+            )
+            .child(btn(p, "cancel", "Stop", |s, _| s.cancel_scan()))
+            .child(
+                Button::new("Continue")
+                    .variant(B::Submit)
+                    .disabled(true)
+                    .build(p.k)
+                    .key("confirm"),
+            )
+    } else if !s.notice.is_empty() && crate::kubo::path(&s.input.text).is_some() {
+        row()
+            .w_full()
+            .child(btn(p, "retry-file", "Retry preview", |s, _| s.lookup()))
+            .child(gap())
+            .child(primary(p, "queue-file", "Queue pin", |s, _| s.queue_file()))
+    } else {
+        actions(p, "Continue", |s, _| s.lookup())
+    };
+    stack()
+        .child(field(
+            s,
+            p,
+            &s.input,
+            "address",
+            "Paste a CID, IPFS URL, Ethereum address or ENS name",
+            |s| &mut s.input,
+            |s, _| s.lookup(),
+        ))
+        .child(footer)
+}
+
+fn drop_collection(s: &State, p: Style) -> El {
+    let body = stack()
+        .child(p.label(s.lib.name(&s.action_contract),16.,600.,p.fg).w_full().wrap_anywhere())
+        .child(text(&s.action_contract).font(p.k.ty.mono).color(p.muted).w_full().wrap_anywhere())
+        .child(caption(
+            "This removes all versions across accounts and unpins IPFS files used only by this collection. Shared and independent pins stay. Future scans will skip this collection until you restore it.",
+            p,
+        ));
+    stack()
+        .child(dialog_scroll(body))
+        .child(confirmation(p, "Remove", B::Danger, |s, _| {
+            s.hide_collection(true)
+        }))
+}
+
+fn remove_item(s: &State, p: Style) -> El {
+    let subject = s
+        .remove_idx
+        .and_then(|i| {
+            let w = &s.lib.items.get(i)?.work;
+            let version = s.lib.items[..=i]
+                .iter()
+                .filter(|e| e.work.key() == w.key())
+                .count();
+            Some(if w.token.is_some() {
+                format!("{} · Version {version}", w.title)
+            } else {
+                w.title.clone()
+            })
+        })
+        .unwrap_or_default();
+    let body = stack()
+        .child(p.label(subject,16.,600.,p.fg).wrap_anywhere().w_full())
+        .child(caption("This removes the item and unpins files used only by it. Shared files and other independent pins stay pinned.", p));
+    stack()
+        .child(dialog_scroll(body))
+        .child(confirmation(p, "Remove", B::Danger, |s, _| s.remove()))
+}
+
+pub(super) fn panel(
+    s: &State,
+    p: Style,
+    w: f32,
+    h: f32,
+    insets: ChromeInsets,
+    layer: &mut Vec<El>,
+) {
+    let inset = insets.top;
     // Dim the whole window, but center every dialog inside the content pane.
     // Native window controls and the status bar stay clear even at minimum size.
     let top = TITLEBAR_HEIGHT + DIALOG_INSET;
-    let bottom = STATUS_HEIGHT + DIALOG_INSET;
+    let bottom = p.status_height() + DIALOG_INSET;
     let available = h - top - bottom;
     let overlay = el()
         .key("modal-overlay")
         .absolute(0., 0.)
         .w_full()
         .h_full()
-        .pt(top)
+        .pt(top + inset)
         .pb(bottom)
         .center()
         .fill(Color::BLACK.alpha(0.24));
-    let apply_search = |s: &mut State, _: &mut Tx| {
-        s.page = 0;
-        s.collection_page = 0;
-        s.stats_page = 0;
-        s.file_page = 0;
-        s.jobs_page = 0;
+    let apply_search = |s: &mut State, tx: &mut Tx| {
+        s.query = TextEdit::new(s.search_draft.text.trim());
         s.panel = Panel::None;
+        tx.scroll_to_instant(
+            match s.tab {
+                Tab::Files => "files-list/viewport",
+                Tab::Gallery => "gallery-grid",
+                Tab::Collections => "collections-grid",
+                Tab::Activity => "jobs",
+                Tab::Stats => "stats-list",
+            },
+            0.,
+            0.,
+        );
         if s.view_idx.is_some() {
             s.goto(Tab::Gallery)
         }
-        s.load_thumbs()
+        s.reset_results()
     };
+    let privacy = "Archivist looks up public holdings via EVM.NOW and your Ethereum RPC. Artwork hosts may see your IP address.";
     let (title, content) = match s.panel {
         Panel::Search => (
             "Search library",
             stack()
                 .child(field(
+                    s,
                     p,
-                    &s.query,
+                    &s.search_draft,
                     "search-input",
                     "Name, collection, CID or token ID",
-                    |s| &mut s.query,
+                    |s| &mut s.search_draft,
                     apply_search,
                 ))
                 .child(actions(p, "Show results", apply_search)),
@@ -907,56 +1322,27 @@ pub(super) fn panel(s: &State, p: Style, w: f32, h: f32) -> El {
         Panel::Account => (
             "Add account",
             stack()
-                .child(collections::account_form(s,p,"address"))
-                .child(caption(
-                    "Archivist looks up public holdings via EVM.NOW and your Ethereum RPC. Artwork hosts may see your IP address.",
-                    p,
-                )),
+                .child(collections::account_form(s, p, "address"))
+                .child(caption(privacy, p)),
         ),
-        Panel::Collection => ("Collection options",collection_options(s,p)),
-        Panel::DropCollection => (
-            "Remove collection?",
-            stack()
-                .child(label(s.lib.name(&s.action_contract),16.,540.,p.fg).w_full().truncate())
-                .child(caption(
-                    "This removes all versions across accounts and unpins IPFS files used only by this collection. Shared and independent pins stay. Future scans will skip this collection until you restore it.",
-                    p,
-                ))
-                .child(actions(p,"Remove",|s,_|s.hide_collection(true))),
-        ),
-        Panel::Pin => {
-            let footer = if s.scan.is_some() {
-                caption(&s.progress, p)
-            } else if !s.notice.is_empty() && crate::kubo::path(&s.input.text).is_some() {
-                row()
-                    .w_full()
-                    .child(btn(p, "retry-file", "Retry preview", |s, _| s.lookup()))
-                    .child(gap())
-                    .child(primary(p, "queue-file", "Queue pin", |s, _| s.queue_file()))
-            } else {
-                actions(p, "Continue", |s, _| s.lookup())
-            };
-            (
-                "Pin",
-                stack()
-                    .child(field(
-                        p,
-                        &s.input,
-                        "address",
-                        "Paste a CID, IPFS URL, Ethereum address or ENS name",
-                        |s| &mut s.input,
-                        |s, _| s.lookup(),
-                    ))
-                    .child(footer),
-            )
-        }
+        Panel::Artwork => ("Artwork options", viewer::options(s, p)),
+        Panel::Collection => ("Collection options", collection_options(s, p)),
+        Panel::DropCollection => ("Remove collection?", drop_collection(s, p)),
+        Panel::Pin => ("Pin", pin(s, p)),
         Panel::Settings => ("Settings", settings(s, p)),
         Panel::Scope => ("Pin", scope(s, p)),
         Panel::Review => ("Review import", review(s, p)),
         Panel::Sources => ("Accounts & collections", sources(s, p)),
-        Panel::Refresh => ("Refresh options",refresh_options(s,p)),
-        Panel::Detail => ("IPFS", detail(s, p, s.file.as_ref().unwrap())),
-        Panel::Html => return overlay.child(html(s, p, w - 64., available)),
+        Panel::Refresh => ("Refresh options", refresh_options(s, p)),
+        Panel::Detail => ("File details", detail(s, p, s.file.as_ref().unwrap())),
+        Panel::ExpandedArtwork | Panel::ExpandedHtml => {
+            layer.push(viewer::expanded(s, p, w, h, insets));
+            return;
+        }
+        Panel::Html => {
+            layer.push(overlay.child(html(s, p, w - 64., available)));
+            return;
+        }
         Panel::Network | Panel::HtmlNetwork => {
             let file = s.panel == Panel::HtmlNetwork;
             let online = if file {
@@ -967,7 +1353,7 @@ pub(super) fn panel(s: &State, p: Style, w: f32, h: f32) -> El {
             let (body, action) = if online {
                 (
                     "Block external requests for this artwork? Playback will restart.",
-                    "Go offline",
+                    "Block HTTPS",
                 )
             } else {
                 (
@@ -978,7 +1364,7 @@ pub(super) fn panel(s: &State, p: Style, w: f32, h: f32) -> El {
             (
                 "Artwork network access",
                 stack()
-                    .child(caption(body, p))
+                    .child(dialog_scroll(caption(body, p)))
                     .child(actions(p, action, move |s, _| {
                         if file {
                             s.play_html(!online);
@@ -992,31 +1378,24 @@ pub(super) fn panel(s: &State, p: Style, w: f32, h: f32) -> El {
                     })),
             )
         }
-        Panel::Remove => {
-            let body = "This version will leave your library. Shared files and files you pinned independently will stay pinned.";
-            (
-                "Remove from Archivist?",
-                stack()
-                    .child(caption(body, p))
-                    .child(actions(p, "Remove", |s, _| s.remove())),
-            )
-        }
-        Panel::Filter => ("Manage collections",manage_collections(s,p)),
-        Panel::None => return el(),
+        Panel::Remove => ("Remove from Archivist?", remove_item(s, p)),
+        Panel::Filter => ("Manage collections", manage_collections(s, p)),
+        Panel::None => return,
+    };
+    let content = if matches!(s.panel, Panel::Artwork | Panel::Account | Panel::Collection) {
+        dialog_scroll(content)
+    } else {
+        content
     };
     let mut card = stack()
-        .key("dialog")
         .max_h(available)
-        .modal(true, |s: &mut State| s.back())
-        .role("dialog")
-        .label(title)
         .w(if s.panel == Panel::Detail && s.file_text.is_some() {
             (w - 64.).min(760.)
         } else {
-            590.
+            (w - 48.).min(576. + (p.k.text_scale() - 1.).max(0.) * 248.)
         })
-        .padding(26.)
-        .gap(19.)
+        .padding(if h < 680. { 20. } else { 24. })
+        .gap(if h < 680. { 12. } else { 16. })
         .radius(13.)
         .shadow(6., 24., Color::BLACK.alpha(0.13))
         .fill(p.bg)
@@ -1024,8 +1403,13 @@ pub(super) fn panel(s: &State, p: Style, w: f32, h: f32) -> El {
             row()
                 .w_full()
                 .center_y()
-                .child(label(title, 20., 550., p.fg))
+                .child(p.label(title, 20., 600., p.fg).min_w(0.).shrink().wrap())
                 .child(gap())
+                .child(if s.copied.is_some() {
+                    copied(p).shrink().min_w(0.).truncate().mr(12.)
+                } else {
+                    el().key("copy-idle")
+                })
                 .child(glyph(s, p, "x", "close", "Close", dismiss)),
         )
         .child(
@@ -1036,23 +1420,41 @@ pub(super) fn panel(s: &State, p: Style, w: f32, h: f32) -> El {
         );
     if !s.notice.is_empty() {
         card = card.child(
-            label(
-                s.notice.chars().take(155).collect::<String>(),
-                13.,
-                400.,
-                if s.panel == Panel::Filter
-                    || s.notice == "CID copied"
-                    || s.notice == "Copied to clipboard"
-                {
-                    p.muted
-                } else {
-                    p.red
-                },
-            )
-            .key("dialog-notice")
-            .wrap_anywhere()
-            .w_full(),
+            col()
+                .key("dialog-notice")
+                .max_h(72.)
+                .w_full()
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(
+                    p.label(
+                        &s.notice,
+                        13.,
+                        400.,
+                        if s.panel == Panel::Filter {
+                            p.muted
+                        } else {
+                            p.danger
+                        },
+                    )
+                    .role("alert")
+                    .selectable(true)
+                    .wrap_anywhere()
+                    .w_full(),
+                ),
         )
     }
-    overlay.child(card)
+    // Rune's standard dialog has symmetric margins. Reserve a taller top band for window chrome.
+    Dialog::new("modal")
+        .open(true)
+        .modal(true)
+        .label(title)
+        .content_key("dialog")
+        .click_outside(true)
+        .on_close_tx(dismiss)
+        .scrim(el().fill(Color::BLACK.alpha(if p.k.dark { 0.52 } else { 0.24 })))
+        .layer_box(col().pt(top + inset).pb(bottom).center())
+        .content(card)
+        .build(layer);
 }

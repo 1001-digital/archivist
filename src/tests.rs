@@ -11,7 +11,7 @@ pub(crate) fn library_ui(db: Store, lib: Library) -> rune::Runtime<State> {
     library_view(db, lib, ui::view)
 }
 
-fn library_view(
+pub(crate) fn library_view(
     db: Store,
     lib: Library,
     view: fn(&State, &mut rune::Cx<State>) -> rune::El,
@@ -112,7 +112,7 @@ fn pagination_follows_the_last_row_and_opens_at_the_top() {
     rt.frame(0.);
     for (open, list, last, first_on_next) in [
         ("Gallery", "gallery-grid", "art-141", "art-140"),
-        ("Files", "files-list", "file-99", "file-0"),
+        ("Files", "files-list/viewport", "file-99", "file-0"),
         ("Activity", "jobs", "cancel-101", "cancel-100"),
         ("review-import", "review", "select-49", "select-50"),
     ] {
@@ -156,10 +156,10 @@ fn pagination_follows_the_last_row_and_opens_at_the_top() {
     });
     rt.frame(0.);
     let file = rt.presented("file-0").unwrap().0;
-    let previous = rt.presented("files-list-previous").unwrap().0;
+    let previous = rt.presented("files-list/viewport-previous").unwrap().0;
     assert!(previous[1] >= file[1] + file[3]);
     assert!(previous[1] + previous[3] <= rt.presented("status").unwrap().0[1]);
-    assert!(rt.presented("files-list-next").is_none());
+    assert!(rt.presented("files-list/viewport-next").is_none());
 }
 
 #[test]
@@ -485,7 +485,7 @@ fn metadata_and_interactive_file_previews() {
     assert_eq!(rt.state.view_idx, Some(1));
     rt.click("back");
     rt.click("Files");
-    rt.update(|s, _| {
+    rt.update(|s, tx| {
         let parent = File {
             cid: "pinned-parent".into(),
             name: "folder".into(),
@@ -495,7 +495,7 @@ fn metadata_and_interactive_file_previews() {
         };
         let mut entry = s.snap.files[&html].clone();
         entry.name = "index.html".into();
-        s.folders.push((parent, vec![entry]));
+        s.enter_folder(parent, vec![entry], tx);
     });
     rt.frame(0.);
     rt.click("file-0");
@@ -506,7 +506,7 @@ fn metadata_and_interactive_file_previews() {
     rt.click("close-html");
     assert!(rt.state.file_player.is_none());
     assert!(rt.presented("files-list").is_some());
-    assert_eq!(rt.state.folders.len(), 1);
+    assert_eq!(rt.state.current_folder().unwrap().cid, "pinned-parent");
 }
 
 #[test]
@@ -577,7 +577,7 @@ fn check_dialog_bounds(rt: &mut rune::Runtime<State>) {
             (Panel::Review, "import"),
             (Panel::Settings, "confirm"),
             (Panel::Sources, "confirm"),
-            (Panel::Filter, "all"),
+            (Panel::Filter, "manage-help"),
             (Panel::Search, "confirm"),
             (Panel::Pin, "confirm"),
             (Panel::Account, "browse"),

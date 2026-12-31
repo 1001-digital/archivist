@@ -1,4 +1,5 @@
 mod collections;
+pub mod files;
 mod refresh;
 mod retries;
 use crate::{
@@ -45,12 +46,15 @@ pub enum Panel {
     Remove,
     Detail,
     Html,
+    ExpandedHtml,
+    ExpandedArtwork,
     HtmlNetwork,
     Network,
     Filter,
     Account,
     Collection,
     DropCollection,
+    Artwork,
 }
 #[derive(Clone, Default)]
 pub struct Review {
@@ -103,10 +107,13 @@ pub struct State {
     pub input: TextEdit,
     pub ids: TextEdit,
     pub query: TextEdit,
+    pub search_draft: TextEdit,
     pub rpc: TextEdit,
     pub external: TextEdit,
     pub api: TextEdit,
     pub notice: String,
+    pub field_error: Option<(&'static str, String)>,
+    pub sort_menu: rune_kit_core::headless::SelectState,
     pub progress: String,
     pub scan: Option<Arc<AtomicBool>>,
     pub review: Review,
@@ -116,9 +123,12 @@ pub struct State {
     pub broken_reason: Option<String>,
     pub page: usize,
     pub reverse: bool,
+    pub copied: Option<std::time::Instant>,
+    pub theme: rune_kit_core::KitTheme,
     pub view_idx: Option<usize>,
     pub file: Option<File>,
-    pub folders: Vec<(File, Vec<File>)>,
+    pub opening_folder: Option<String>,
+    folders: Vec<(File, Vec<File>)>,
     pub icons: HashMap<&'static str, Image>,
     pub images: HashMap<String, crate::thumbnail::Thumbnail>,
     pub cache: Option<ImageCache>,
@@ -140,6 +150,8 @@ pub struct State {
     pub key_value: String,
     pub previewing: bool,
     pub file_page: usize,
+    file_rows: std::cell::OnceCell<Vec<files::FileRow>>,
+    pub file_table: rune_kit_core::TableState,
 }
 impl State {
     pub fn new(
@@ -155,6 +167,8 @@ impl State {
         };
         let key_value = std::env::var("EVMNOW_API_KEY").unwrap_or_default();
         let mut s = Self {
+            field_error: None,
+            sort_menu: Default::default(),
             still: false,
             importing: false,
             recovered: HashSet::new(),
@@ -169,6 +183,7 @@ impl State {
             input: TextEdit::new(""),
             ids: TextEdit::new(""),
             query: TextEdit::new(""),
+            search_draft: TextEdit::new(""),
             rpc: TextEdit::new(&lib.settings.rpc).secure(),
             external: TextEdit::new(lib.settings.external.clone()),
             api: TextEdit::new(&key_value).secure(),
@@ -191,8 +206,11 @@ impl State {
             broken_reason: None,
             page: 0,
             reverse: false,
+            copied: None,
+            theme: crate::ui::theme(),
             view_idx: None,
             file: None,
+            opening_folder: None,
             folders: vec![],
             icons: HashMap::new(),
             images: HashMap::new(),
@@ -213,6 +231,12 @@ impl State {
             key_value,
             previewing: false,
             file_page: 0,
+            file_rows: Default::default(),
+            file_table: {
+                let mut table = rune_kit_core::TableState::new();
+                table.set_sort("name", rune_kit_core::SortDir::Ascending);
+                table
+            },
         };
         if !headless {
             s.start()
@@ -313,6 +337,7 @@ impl State {
         }
     }
     pub fn save(&mut self) {
+        self.file_rows.take();
         self.persist(true);
     }
     fn persist(&mut self, reconcile: bool) {
@@ -342,12 +367,17 @@ impl State {
             "refresh-cw",
             "arrow-up-right",
             "maximize-2",
+            "minimize-2",
             "chevron-left",
             "chevron-right",
             "chevron-down",
             "play",
             "pause",
+            "pin-off",
+            "trash",
+            "eye-off",
             "check",
+            "circle-check",
             "x",
             "copy",
             "settings",
@@ -433,6 +463,8 @@ impl State {
         }
     }
     pub fn show(&mut self, p: Panel, tx: &mut Tx) {
+        self.field_error = None;
+        self.sort_menu.close();
         if p == Panel::Pin && self.importing || p == Panel::Account && self.scan.is_some() {
             self.notice = "Finish or stop the current scan first.".into();
             return;
@@ -451,21 +483,36 @@ impl State {
                 self.scope = None;
                 self.input.clear();
                 self.ids.clear();
-                tx.focus("address", false)
+                tx.focus_in("address", "input", false)
             }
             Panel::Settings => {
+                self.api = TextEdit::new(&self.key_value).secure();
                 self.rpc = TextEdit::new(&self.lib.settings.rpc).secure();
                 self.external = TextEdit::new(&self.lib.settings.external);
             }
-            Panel::Search => tx.focus("search-input", false),
+            Panel::Search => {
+                self.search_draft = TextEdit::new(&self.query.text);
+                tx.focus_in("search-input", "input", false)
+            }
             _ => {}
         }
+    }
+    pub fn reset_results(&mut self) {
+        self.page = 0;
+        self.collection_page = 0;
+        self.stats_page = 0;
+        self.file_page = 0;
+        self.jobs_page = 0;
+        self.file_table.reset_selection();
+        self.load_thumbs();
     }
     pub fn clear_stat(&mut self) {
         self.stat = None;
         self.broken_reason = None;
     }
     pub fn goto(&mut self, t: Tab) {
+        self.field_error = None;
+        self.sort_menu.close();
         if self.panel == Panel::Pin {
             self.cancel_scan()
         }
@@ -481,6 +528,7 @@ impl State {
         self.file = None;
         self.file_player = None;
         self.file_text = None;
+        self.opening_folder = None;
         self.folders.clear();
         self.notice.clear();
         if self.pop_idx.is_none() {
@@ -489,12 +537,14 @@ impl State {
         self.load_thumbs()
     }
     pub fn back(&mut self) {
+        self.field_error = None;
+        self.sort_menu.close();
         if self.panel != Panel::None {
             if self.panel == Panel::Pin {
                 self.cancel_scan()
             }
             self.panel = match self.panel {
-                Panel::HtmlNetwork => Panel::Html,
+                Panel::HtmlNetwork | Panel::ExpandedHtml => Panel::Html,
                 Panel::Html => {
                     self.file_player = None;
                     Panel::Detail
@@ -512,16 +562,17 @@ impl State {
         } else if self.tab == Tab::Gallery && !self.filter.is_empty() {
             self.goto(Tab::Collections)
         } else {
-            self.folders.pop();
+            self.parent_folder();
         }
         self.notice.clear()
     }
     pub fn settings(&mut self) {
+        self.field_error = None;
         let ext = self.external.text.trim();
         if !ext.is_empty()
             && let Err(e) = kubo::local_url(ext)
         {
-            self.notice = e.to_string();
+            self.field_error = Some(("external", e.to_string()));
             return;
         }
         let rpc = self.rpc.text.trim();
@@ -530,7 +581,7 @@ impl State {
                 || url.scheme() == "http"
                     && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
         }) {
-            self.notice = "Use HTTPS or a local Ethereum RPC URL".into();
+            self.field_error = Some(("rpc", "Use HTTPS or a local Ethereum RPC URL.".into()));
             return;
         }
         self.key_value = self.api.text.trim().to_owned();
@@ -556,9 +607,16 @@ impl State {
         chain
     }
     pub fn lookup(&mut self) {
+        if self.scan.is_some() {
+            return;
+        }
+        self.field_error = None;
         let s = self.input.text.trim().to_owned();
         if s.is_empty() {
-            self.notice = "Enter a CID, IPFS URL, address or ENS name.".into();
+            self.field_error = Some((
+                "address",
+                "Enter a CID, IPFS URL, address or ENS name.".into(),
+            ));
             return;
         }
         let Some(node) = self.node.clone() else {
@@ -676,7 +734,7 @@ impl State {
             match chain::ids(&self.ids.text) {
                 Ok(list) => Some(list),
                 Err(e) => {
-                    self.notice = e.to_string();
+                    self.field_error = Some(("token-ids", e.to_string()));
                     return;
                 }
             }
@@ -861,8 +919,10 @@ impl State {
             thread::spawn(move || {
                 let result = crate::preview::inspect(&node, &mut file);
                 h.update(move |s, _| {
-                    if !matches!(s.panel, Panel::Detail | Panel::Html | Panel::HtmlNetwork)
-                        || s.previewing
+                    if !matches!(
+                        s.panel,
+                        Panel::Detail | Panel::Html | Panel::ExpandedHtml | Panel::HtmlNetwork
+                    ) || s.previewing
                         || !s
                             .file
                             .as_ref()
@@ -886,20 +946,26 @@ impl State {
             return;
         }
         let Some(n) = self.file_node(&f.cid) else {
+            self.notice = "The local node is unavailable. Check the node in Settings.".into();
             return;
         };
+        if self.opening_folder.is_some() {
+            return;
+        }
+        self.opening_folder = Some(f.cid.clone());
         let h = self.h.clone();
         self.notice = "Opening directory…".into();
         thread::spawn(move || {
             let res = n.list(&f.cid);
-            h.update(move |s, _| match res {
-                Ok(v) => {
-                    s.folders.push((f, v));
-                    s.file_page = 0;
-                    s.notice.clear();
-                    s.panel = Panel::None
+            h.update(move |s, tx| {
+                if s.opening_folder.as_ref() != Some(&f.cid) {
+                    return;
                 }
-                Err(e) => s.notice = e.to_string(),
+                s.opening_folder = None;
+                match res {
+                    Ok(files) => s.enter_folder(f, files, tx),
+                    Err(e) => s.notice = e.to_string(),
+                }
             })
         });
     }
@@ -911,6 +977,20 @@ impl State {
             return kubo::local_url(&self.lib.settings.external).ok().map(Node);
         }
         self.node.clone()
+    }
+    pub fn copy(&mut self, tx: &mut Tx, value: &str) {
+        tx.copy(value.to_owned());
+        let at = std::time::Instant::now();
+        self.copied = Some(at);
+        let handle = self.h.clone();
+        thread::spawn(move || {
+            thread::sleep(std::time::Duration::from_secs(2));
+            handle.update(move |s, _| {
+                if s.copied == Some(at) {
+                    s.copied = None;
+                }
+            });
+        });
     }
     pub fn confirm_remove(&mut self, i: usize) {
         self.remove_idx = Some(i);
@@ -930,23 +1010,44 @@ impl State {
             if let Some(d) = self.detached.take() {
                 d.close()
             }
-        } else if let Some(j) = self.pop_idx.as_mut()
-            && *j > i
-        {
-            *j -= 1
+        } else {
+            for j in self.view_idx.iter_mut().chain(self.pop_idx.iter_mut()) {
+                if *j > i {
+                    *j -= 1
+                }
+            }
         }
     }
     pub fn open_art(&mut self, i: usize) {
-        if self.pop_idx.is_some() {
+        if self.view_idx == Some(i) {
+            return;
+        }
+        if let Some(current) = self.pop_idx {
             if let Some(d) = &self.detached {
                 d.open()
             }
-            return;
+            if current == i {
+                return;
+            }
+            self.pop_idx = Some(i);
+        } else {
+            self.view_idx = Some(i);
         }
-        self.view_idx = Some(i);
         self.still = false;
         self.player.network = false;
         self.play(i)
+    }
+    // Resizing the existing player keeps the live WebKit session and its permissions intact.
+    pub fn toggle_expanded(&mut self, tx: &mut Tx) {
+        let (panel, focus) = match self.panel {
+            Panel::None if self.view_idx.is_some() => (Panel::ExpandedArtwork, "restore-viewer"),
+            Panel::Html => (Panel::ExpandedHtml, "restore-viewer"),
+            Panel::ExpandedArtwork => (Panel::None, "fullscreen"),
+            Panel::ExpandedHtml => (Panel::Html, "fullscreen-html"),
+            _ => return,
+        };
+        self.panel = panel;
+        tx.focus(focus, false);
     }
     pub fn reattach(&mut self) {
         if let Some(i) = self.pop_idx.take() {
@@ -967,7 +1068,7 @@ impl State {
         if let Some(i) = self.view_idx.take() {
             self.pop_idx = Some(i);
             let handle = self.h.open_shared_window(
-                SharedWindowSpec::new("player", "Artwork", (820., 820.), crate::ui::detached)
+                SharedWindowSpec::new("player", "Artwork", (820., 864.), crate::ui::detached)
                     .on_key(|s, e, tx| match e.key {
                         rune::Key::Command('f') => {
                             tx.toggle_full_screen();
@@ -988,6 +1089,8 @@ impl State {
                         }
                     })
                     .on_open_failed(|s, why, _| {
+                        s.view_idx = s.pop_idx.take();
+                        s.detached = None;
                         s.notice = format!("Could not open artwork window: {why}")
                     })
                     .on_close(|s: &mut State, _| {
@@ -1000,6 +1103,12 @@ impl State {
                     }),
             );
             self.detached = Some(handle);
+        }
+    }
+    pub fn toggle_media(&mut self) {
+        if let Some(i) = self.view_idx {
+            self.still = !self.still;
+            self.play(i)
         }
     }
     pub fn play(&mut self, i: usize) {
@@ -1160,6 +1269,7 @@ impl State {
         works
     }
     pub fn load_thumbs(&mut self) {
+        self.file_rows.take();
         let Some(n) = self.node.clone() else { return };
         let mut keys = vec![];
         if self.panel == Panel::Review {
@@ -1210,33 +1320,13 @@ impl State {
                 }
             }
             Tab::Files => {
-                let term = self.query.text.to_lowercase();
-                let mut visible = self.snap.visible(&self.lib);
-                visible.sort_by_cached_key(|(f, _)| (!f.dir, f.name.to_lowercase()));
-                if self.reverse {
-                    visible.reverse()
-                }
-                let shown: HashSet<_> = visible
-                    .into_iter()
-                    .filter(|(f, _)| {
-                        f.name.to_lowercase().contains(&term)
-                            || f.cid.to_lowercase().contains(&term)
-                    })
-                    .skip(self.file_page * 100)
-                    .take(100)
-                    .map(|(f, _)| f.cid)
-                    .collect();
-                for e in &self.lib.items {
-                    if !e.paused
-                        && self
-                            .snap
-                            .files
-                            .get(&e.work.image)
-                            .is_some_and(|f| shown.contains(&f.cid))
-                    {
-                        keys.push(e.work.image.clone())
-                    }
-                }
+                keys.extend(
+                    self.page_files()
+                        .iter()
+                        .filter_map(|row| row.artwork.map(|i| &self.lib.items[i]))
+                        .filter(|e| !e.paused)
+                        .map(|e| e.work.image.clone()),
+                );
             }
             Tab::Activity | Tab::Stats => {}
         }

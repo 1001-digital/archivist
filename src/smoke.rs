@@ -24,6 +24,35 @@ fn wait_for<T>(mut f: impl FnMut() -> Option<T>) -> Result<T> {
     }
     anyhow::bail!("Timed out")
 }
+
+fn exercise_expansion(h: &rune::AppHandle<State>) -> Result<()> {
+    let dimensions = |data: &str| -> Option<(u32, u32)> {
+        let mut parts = data.split('/').skip(3);
+        Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+    };
+    let initial = LAST.lock().unwrap().clone();
+    let size = dimensions(&initial).context("missing initial artwork dimensions")?;
+    for expanded in [true, false] {
+        h.update(State::toggle_expanded);
+        let frame = wait_for(|| {
+            let frame = LAST.lock().unwrap().clone();
+            let (w, h) = dimensions(&frame)?;
+            let resized = if expanded {
+                w > size.0 && h > size.1
+            } else {
+                (w, h) == size
+            };
+            resized.then_some(frame)
+        })
+        .context("native media did not resize with the viewer")?;
+        ensure!(
+            frame.split('/').next() == initial.split('/').next(),
+            "resizing restarted playback"
+        );
+        eprintln!("expanded={expanded} {frame}");
+    }
+    Ok(())
+}
 fn exercise_window(h: &rune::AppHandle<State>) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let repo = wait_for(|| {
@@ -47,23 +76,33 @@ fn exercise_window(h: &rune::AppHandle<State>) -> Result<()> {
     const gl=!!document.querySelector("canvas").getContext("webgl");
     fetch("http://{}/blocked").catch(()=>0);
     setInterval(()=>{{ document.title='frame '+(++tick);
-      fetch('probe/'+id+'/'+tick+'/'+gl) }},150)
+      fetch('probe/'+id+'/'+tick+'/'+gl+'/'+innerWidth+'/'+innerHeight) }},150)
     </script></body></html>"#,
             probe.local_addr()?
         ),
     )?;
-    let add = Command::new(kubo::executable())
-        .env("IPFS_PATH", repo)
-        .args(["add", "-Q", "--pin=false"])
-        .arg(path)
-        .output()?;
-    ensure!(add.status.success(), "add failed");
-    let cid = String::from_utf8(add.stdout)?.trim().to_owned();
+    let add = |path: &std::path::Path| -> Result<String> {
+        let added = Command::new(kubo::executable())
+            .env("IPFS_PATH", &repo)
+            .args(["add", "-Q", "--pin=false"])
+            .arg(path)
+            .output()?;
+        ensure!(added.status.success(), "add failed");
+        Ok(String::from_utf8(added.stdout)?.trim().to_owned())
+    };
+    let cid = add(&path)?;
+    let image = repo.join("probe.svg");
+    std::fs::write(
+        &image,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="20" fill="teal"/></svg>"#,
+    )?;
+    let still = add(&image)?;
     h.update(move |s, _| {
         let work = Work {
             title: "Local viewer check".into(),
             collection: "Local test".into(),
-            paths: vec![cid.clone()],
+            paths: vec![cid.clone(), still.clone()],
+            image: still.clone(),
             animation: cid.clone(),
             fingerprint: cid,
             token: Some(TokenId {
@@ -73,7 +112,13 @@ fn exercise_window(h: &rune::AppHandle<State>) -> Result<()> {
             }),
             ..Default::default()
         };
-        s.lib.add(vec![work], None, Default::default());
+        let mut other = work.clone();
+        other.token.as_mut().unwrap().id = "2".into();
+        other.title = "Local image".into();
+        other.animation.clear();
+        other.paths = vec![still.clone()];
+        other.fingerprint = still;
+        s.lib.add(vec![work, other], None, Default::default());
         s.save();
         s.goto(Tab::Gallery);
         s.open_art(0);
@@ -84,6 +129,17 @@ fn exercise_window(h: &rune::AppHandle<State>) -> Result<()> {
     })
     .context("inline viewer JS")?;
     eprintln!("inline {before}");
+    exercise_expansion(h).context("artwork expansion")?;
+    for _ in 0..2 {
+        h.update(|_, tx| tx.toggle_full_screen());
+        thread::sleep(Duration::from_millis(1300));
+    }
+    let resized = LAST.lock().unwrap().clone();
+    ensure!(
+        before != resized && before.split('/').next() == resized.split('/').next(),
+        "JS did not survive full screen"
+    );
+    eprintln!("full screen and back {resized}");
     h.update(|s, _| s.detach());
     thread::sleep(Duration::from_secs(2));
     let after = LAST.lock().unwrap().clone();
@@ -131,10 +187,47 @@ fn exercise_window(h: &rune::AppHandle<State>) -> Result<()> {
         "JS did not survive opening the file inspector"
     );
     eprintln!("expanded {expanded}");
+    exercise_expansion(h).context("file preview expansion")?;
+    for network in [true, false] {
+        let start = LAST.lock().unwrap().clone();
+        h.update(move |s, _| s.play_html(network));
+        let next = wait_for(|| {
+            let last = LAST.lock().unwrap().clone();
+            (last.split('/').next() != start.split('/').next()).then_some(last)
+        })
+        .context("network confirmation did not reload HTML")?;
+        eprintln!("network {network} reloaded {next}");
+    }
+    ensure!(probe.accept().is_err(), "unexpected insecure request");
+    h.update(|s, _| {
+        s.back();
+        s.back();
+        s.step(true);
+    });
+    wait_for_art(h, 1, false).context("next artwork")?;
+    h.update(|s, _| s.step(false));
+    wait_for_art(h, 0, false).context("previous artwork")?;
+    h.update(|s, _| s.toggle_media());
+    wait_for_art(h, 0, true).context("still image")?;
+    let previous = LAST.lock().unwrap().clone();
+    h.update(|s, _| s.toggle_media());
+    wait_for_art(h, 0, false).context("animation")?;
+    wait_for(|| {
+        let last = LAST.lock().unwrap();
+        (last.split('/').next() != previous.split('/').next()).then_some(())
+    })
+    .context("animation did not restart")?;
+    eprintln!("Navigation and media switching passed");
     let (tx, rx) = mpsc::channel();
     h.update(move |s, _| {
         s.goto(Tab::Files);
-        let file = s.snap.visible(&s.lib)[0].0.clone();
+        let file = s
+            .snap
+            .visible(&s.lib)
+            .into_iter()
+            .map(|(f, _)| f)
+            .find(|f| f.html())
+            .expect("HTML fixture");
         s.open_file(file);
         let _ = tx.send(s.node.clone());
     });
@@ -177,6 +270,22 @@ fn exercise_window(h: &rune::AppHandle<State>) -> Result<()> {
     );
     eprintln!("Background node and reopen passed");
     Ok(())
+}
+fn wait_for_art(h: &rune::AppHandle<State>, index: usize, still: bool) -> Result<()> {
+    let (tx, rx) = mpsc::channel();
+    wait_for(|| {
+        let tx = tx.clone();
+        h.update(move |s, _| {
+            if s.view_idx == Some(index)
+                && s.still == still
+                && s.player.viewer.is_some()
+                && !s.player.network
+            {
+                let _ = tx.send(());
+            }
+        });
+        rx.try_recv().ok()
+    })
 }
 fn wait_for_source(h: &rune::AppHandle<State>) -> Result<()> {
     let (tx, rx) = mpsc::channel();

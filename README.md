@@ -10,9 +10,9 @@ Archivist is a separate app derived from [IPFS Desktop](https://github.com/1001-
 
 Open **Archivist.app** on macOS. Local builds are ad hoc signed and unnotarized. On Linux, extract the package and run `./archivist` with `ipfs` beside it. Run `./install-desktop-entry.sh` to add a launcher for that folder.
 
-1. Enter an address or ENS name and choose **Browse**. Collections appear as the account is indexed. The status bar shows progress and lets you stop the scan. Use **+** or the primary shortcut modifier with N to add another account.
+1. Enter an address or ENS name and choose **Browse**. Collections appear as the account is indexed. The status bar shows progress and lets you stop the scan. Use **+** to add another account.
 2. Choose a collection to open its gallery. The **Gallery** tab shows all visible works for the selected account. Use the magnifier to search by title, collection, token ID, contract or resolved CID.
-3. Open an artwork and use the arrows to step through the gallery. If a token includes both an image and an animation, you can switch between them. The viewer can pop out into a separate window. Escape takes you back.
+3. Open an artwork and use the arrows to step through the gallery. If a token includes both an image and an animation, you can switch between them. Use **Expand artwork** to fill the current window. Choose the inward arrows at the top right or press Escape to restore the details. **Detach artwork** opens a separate viewer that follows your gallery selection. The **…** beside the title opens artwork options, including the full contract and token ID. Select the **Playback** row to review network access.
 4. Use the account menu to switch accounts or see the complete archive. Refresh a saved account to update ownership and retry unavailable metadata. The archive retains previously saved works after a sale. Refresh checks the originally resolved address. Enter the ENS name again to resolve its current owner.
 
 **Refresh account** reuses a complete account check for five minutes, including after a restart. After that it checks ownership and fetches metadata for new or incomplete works and tokens whose indexed URI changed. The first check of an older library uses saved artwork and records the current indexed URIs for future comparisons.
@@ -23,6 +23,25 @@ The menu beside a collection applies across all saved accounts. Collections are 
 
 - **Hide collection** removes the collection from browsing and keeps its pins. Choose **Manage → Show** to bring it back.
 - **Remove** deletes all versions of that collection from the library and releases pins used only by those entries. It excludes the contract from future imports. Choose **Manage → Allow import** and refresh the account to bring it back. This does not affect ownership on Ethereum.
+
+### Keyboard and navigation
+
+Use Command on macOS and Ctrl on Linux for the shortcuts below.
+
+| Action | Shortcut |
+| --- | --- |
+| Search the library | Command/Ctrl + F or K |
+| Add an account | Command/Ctrl + N |
+| Open Settings | Command/Ctrl + comma |
+| Move between controls | Tab or Shift + Tab |
+| Change tabs when the tab strip has focus | Left or Right |
+| Step through artworks in the viewer | Left or Right |
+| Toggle full screen in the detached viewer | Command/Ctrl + F |
+| Restore an expanded view, close a dialog or go back | Escape |
+
+In the detached viewer, Escape exits full screen first. Press it again or use the back arrow to return the artwork to the main window.
+
+In **Files**, select **Name** to reverse the sort order. Gallery keeps its own sort order. Click a file once to inspect it, or use the arrow keys and press Return. In **Stats**, use the arrow keys to reach a collection or an underlined count and press Return to open it.
 
 ## Artwork and storage
 
@@ -39,9 +58,9 @@ Archivist reads token metadata for the whole account. An item without readable m
 
 **Broken** shows the last known reason on each card. In **Stats → Broken by reason**, choose **Retry** beside a reason to retry that group across all pages. Select the reason itself to inspect the works first. A work leaves that group when it recovers or its reported reason changes. Choose **Retry metadata** on a card or in the viewer to fetch that token again. **Retry all broken** on Stats or in a Broken gallery includes all pages within the current account, search and collection filters. Retries use the contract’s current token URI and do not rescan ownership. Stop a running batch from the status bar. Completed batches are saved.
 
-**Activity** lists only works with IPFS jobs. Use it to pause, resume, retry, or remove an entry. **Files** lists local files, directories and independent pins. Inspect JSON, copy CIDs or save a file to Downloads. The pin control in Files also accepts a contract address for a manual import, including decimal token IDs and ranges. Manual imports have a review step.
+**Activity** lists only works with IPFS jobs. Use it to pause, resume, retry, or remove an entry. **Files** lists local files, directories and independent pins. Inspect JSON, copy CIDs or save a file to Downloads. **Expand HTML** enlarges a running preview without restarting it. Escape restores the preview, then returns to the file details on the next press. **Pin…** in Files also accepts a contract address for a manual import, including decimal token IDs and ranges. Manual imports have a review step.
 
-The bundled node runs on loopback. An optional additional Kubo API such as `http://127.0.0.1:5001` can be set in **… → Settings**. Managed pins sync between connected nodes. The worker retries unavailable files, repairs missing managed pins and preserves unrelated pins. Closing the window keeps the node running when the tray is available. Quit Archivist to stop the bundled node.
+The bundled node runs on loopback. An optional additional Kubo API such as `http://127.0.0.1:5001` can be set under **Settings → IPFS nodes**. Open Settings with the gear in the toolbar. Appearance and launch at login apply immediately. Choose **Save connections** to apply endpoint and credential edits. Managed pins sync between connected nodes. The worker retries unavailable files, repairs missing managed pins and preserves unrelated pins. Closing the window keeps the node running when the tray is available. Quit Archivist to stop the bundled node.
 
 Use **Settings → Open data folder** to find `library.sqlite`, the `inline/` cache and the `kubo/` repository. Back them up with the app stopped. Protect the node identity and credentials in any saved RPC URL. Removing entries may leave cached bytes on disk. Unpinning makes unused IPFS blocks eligible for later garbage collection.
 
@@ -78,7 +97,7 @@ cargo test --locked -- --include-ignored --skip example_metadata
 cargo test --locked example_metadata -- --ignored
 cargo build --locked --features smoke,snapshots
 scripts/smoke.sh
-target/debug/archivist --scene collections --snap collections.png --at 0.6 --settle
+target/debug/archivist --scene collections --theme light --size 1120x820 --scale 2 --snap docs/collections.png --at 0.6 --settle
 ```
 
 Ignored offline tests require Kubo and use temporary repositories. The separate example tests contact live Ethereum, EVM.NOW, IPFS and Arweave services. The viewer smoke test requires a desktop and uses an isolated offline profile. Snapshot scenes use generated sample works.

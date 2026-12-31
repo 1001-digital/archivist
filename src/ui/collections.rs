@@ -3,75 +3,91 @@ use super::*;
 pub(super) fn account_form(s: &State, p: Style, key: &str) -> El {
     col()
         .w_full()
-        .center()
-        .gap(13.)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(10.)
-                .child(el().grow(1.).min_w(0.).child(field(
-                    p,
-                    &s.input,
-                    key,
-                    "Ethereum address or ENS name",
-                    |s| &mut s.input,
-                    |s, _| s.import_account(),
-                )))
-                .child(primary(p, "browse", "Browse", |s, _| s.import_account()).h(44.)),
-        )
-        .child(label(
-            "Read-only   ·   Archivist pins IPFS files on this computer",
-            13.,
-            400.,
-            p.muted,
+        .gap(12.)
+        .child(field(
+            s,
+            p,
+            &s.input,
+            key,
+            "0x… or name.eth",
+            |s| &mut s.input,
+            |s, _| s.import_account(),
         ))
+        .child(
+            p.label(
+                "Read-only   ·   Archivist pins IPFS files on this computer",
+                13.,
+                400.,
+                p.muted,
+            )
+            .wrap()
+            .w_full(),
+        )
 }
 
 fn welcome(s: &State, p: Style) -> El {
-    let mut hero = col()
-        .w(482.)
+    let large = p.k.text_scale() > 1.3;
+    let hero = col()
+        .w(if large { 620. } else { 504. })
         .center()
         .child(s.icons.get("mark").map_or_else(el, |image| {
-            el().size(128., 96.)
+            el().size(128., if large { 62. } else { 96. })
                 .pixels_fit(image.pixels(), SurfaceFit::Fit)
         }))
-        .child(el().h(20.))
-        .child(label("Archivist", 32., 560., p.fg))
+        .child(el().h(if large { 8. } else { 20. }))
+        .child(p.label("Archivist", 32., 600., p.fg))
         .child(el().h(9.))
-        .child(label(
+        .child(p.label(
             "Browse the art in any Ethereum account.",
             16.,
             400.,
             p.muted,
         ))
-        .child(el().h(30.));
-    if s.importing {
-        hero = hero.child(label("Finding collections…", 15., 500., p.fg));
-    } else {
-        hero = hero.child(account_form(s, p, "owner"));
-    }
+        .child(el().h(if large { 16. } else { 30. }));
+    let hero = hero.child(account_form(s, p, "owner"));
     col()
         .grow(1.)
         .min_h(0.)
         .w_full()
         .center()
-        .child(hero)
-        .child(el().h(44.))
+        .child(
+            col()
+                .shrink()
+                .min_h(0.)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .py(6.)
+                .px(3.)
+                .child(hero),
+        )
+        .child(el().h(if large { 0. } else { 44. }))
 }
 
 pub(super) fn accounts(s: &State, p: Style) -> El {
     let account = s.active_source();
     let name = account.map_or_else(|| "All accounts".into(), |src| short(&src.title));
-    let mut r = row().center_y().gap(8.).child(
-        press(p, "sources", "Choose account", open(Panel::Sources))
-            .h(34.)
-            .child(label(name, 15., 540., p.fg))
-            .child(icon(s, "chevron-down", 14., p.muted)),
+    let mut r = row().center_y().gap(8.).min_w(0.).shrink().child(
+        press(
+            p,
+            "sources",
+            format!("Choose account · {name}"),
+            open(Panel::Sources),
+        )
+        .min_h(34.)
+        .shrink()
+        .min_w(0.)
+        .gap(8.)
+        .help("Switch accounts and collections")
+        .child(
+            p.label(&name, 16., 600., p.fg)
+                .truncate()
+                .min_w(0.)
+                .shrink(),
+        )
+        .child(icon(s, "chevron-down", 15., p.muted)),
     );
-    if let Some(src) = account.cloned()
-        && s.scan.is_none()
-    {
+    if let Some(src) = account.cloned() {
         r = r.child(
             row()
                 .center_y()
@@ -84,19 +100,19 @@ pub(super) fn accounts(s: &State, p: Style) -> El {
                         "Refresh account",
                         move |s, _| s.refresh(src.clone()),
                     )
-                    .help("Refresh account · Reuse saved artwork".to_owned()),
+                    .help("Refresh account · Reuse saved artwork")
+                    .disabled(s.scan.is_some()),
                 )
                 .child(
-                    press(
+                    glyph(
+                        s,
                         p,
+                        "chevron-down",
                         "refresh-options",
                         "Refresh options",
                         open(Panel::Refresh),
                     )
-                    .help("Refresh options".to_owned())
-                    .size(22., 34.)
-                    .center()
-                    .child(icon(s, "chevron-down", 14., p.muted)),
+                    .disabled(s.scan.is_some()),
                 ),
         );
     }
@@ -117,39 +133,31 @@ pub(super) fn grid(s: &State, p: Style, width: f32) -> (El, String) {
     let total = groups.len();
     let works = groups.iter().map(|g| g.count).sum::<usize>();
     let page = s.collection_page.min(total.saturating_sub(1) / 60);
-    let (pad, n, size) = dimensions(width);
+    let (pad, n, size) = dimensions(p, width);
     let hidden = s.lib.hidden.len() + s.lib.removed.len();
-    let mut body = col()
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .px(pad)
-        .child(el().h(14.))
-        .child(
-            row()
-                .h(48.)
-                .w_full()
-                .center_y()
-                .child(accounts(s, p))
-                .child(gap())
-                .child(
-                    press(p, "filter", "Manage collections", open(Panel::Filter))
-                        .h(34.)
-                        .px(8.)
-                        .child(icon(s, "sliders-horizontal", 15., p.muted))
-                        .child(label(
-                            if hidden == 0 {
-                                "Manage".to_owned()
-                            } else {
-                                format!("Manage ({hidden})")
-                            },
-                            14.,
-                            450.,
-                            p.muted,
-                        )),
-                ),
-        )
-        .child(el().h(10.));
+    let mut body = col().w_full().grow(1.).min_h(0.).px(pad).child(
+        row()
+            .w_full()
+            .h(72.)
+            .center_y()
+            .child(accounts(s, p))
+            .child(gap())
+            .child(
+                press(p, "filter", "Manage collections", open(Panel::Filter))
+                    .min_h(34.)
+                    .child(icon(s, "sliders-horizontal", 15., p.muted))
+                    .child(p.label(
+                        if hidden == 0 {
+                            "Manage".to_owned()
+                        } else {
+                            format!("Manage ({hidden})")
+                        },
+                        14.,
+                        500.,
+                        p.fg,
+                    )),
+            ),
+    );
     let summary = format!(
         "{}    ·    {}",
         count(total, "collection"),
@@ -170,24 +178,26 @@ pub(super) fn grid(s: &State, p: Style, width: f32) -> (El, String) {
                     .w_full()
                     .center()
                     .gap(12.)
-                    .child(label(title, 20., 500., p.fg))
+                    .child(p.label(title, 20., 500., p.fg))
                     .child(if !s.query.text.is_empty() {
-                        btn(p, "clear", "Clear search", |s, _| {
-                            s.query.clear();
-                            s.load_thumbs()
-                        })
+                        p.label(
+                            "Try a different collection name or address.",
+                            14.,
+                            400.,
+                            p.muted,
+                        )
                     } else if hidden != 0 {
-                        btn(p, "restore", "Manage collections", open(Panel::Filter))
+                        navigation(s, p, "restore", "Manage collections", open(Panel::Filter))
                     } else {
-                        btn(p, "choose", "Choose account", open(Panel::Sources))
+                        navigation(s, p, "choose", "Choose account", open(Panel::Sources))
                     }),
             ),
             summary,
         );
     }
-    let mut grid = scroll("collections-grid").gap(27.);
+    let mut grid = scroll("collections-grid").gap(24.);
     for chunk in groups.chunks(60).nth(page).unwrap().chunks(n) {
-        let mut line = row().w_full().gap(30.);
+        let mut line = row().w_full().gap(24.);
         for g in chunk {
             let contract = g.contract.to_owned();
             let action = contract.clone();
@@ -196,45 +206,47 @@ pub(super) fn grid(s: &State, p: Style, width: f32) -> (El, String) {
             } else {
                 g.name.to_owned()
             };
-            let button = |key: String, part: El| {
-                let contract = contract.clone();
-                el().key(key)
-                    .role("button")
-                    .label(&title)
-                    .focusable(true)
-                    .on_press(move |s: &mut State| s.open_collection(&contract))
-                    .child(part)
-            };
-            let name = col()
-                .w_full()
-                .gap(3.)
-                .child(label(&title, 15., 540., p.fg).w_full().truncate())
-                .child(label(count(g.count, "artwork"), 13., 400., p.muted));
+            let count = count(g.count, "artwork");
+            let options = glyph(
+                s,
+                p,
+                "ellipsis",
+                &format!("more-{contract}"),
+                &format!("Options for {title}"),
+                move |s, tx| {
+                    s.action_contract = action.clone();
+                    s.show(Panel::Collection, tx)
+                },
+            );
+            let button = col()
+                .key(format!("cover-{contract}"))
+                .w(size)
+                .gap(8.)
+                .role("button")
+                .label(format!("{title} · {count}"))
+                .focusable(true)
+                .focus_ring(2., 2., p.k.c.border_focus)
+                .on_press(move |s: &mut State| s.open_collection(&contract))
+                .press_on_return()
+                .child(thumb(s, p, g.cover, size, true))
+                .child(
+                    col()
+                        .w_full()
+                        .pr(44.)
+                        .gap(3.)
+                        .child(
+                            p.label(&title, 15., 500., p.fg)
+                                .w_full()
+                                .truncate()
+                                .help(title),
+                        )
+                        .child(p.label(count, 13., 400., p.muted)),
+                );
             line = line.child(
                 col()
                     .w(size)
-                    .gap(10.)
-                    .child(button(
-                        format!("cover-{contract}"),
-                        thumb(s, p, g.cover, size, true),
-                    ))
-                    .child(
-                        row()
-                            .center_y()
-                            .w_full()
-                            .child(button(format!("name-{contract}"), name).grow(1.).min_w(0.))
-                            .child(glyph(
-                                s,
-                                p,
-                                "ellipsis",
-                                &format!("more-{contract}"),
-                                "Collection options",
-                                move |s, tx| {
-                                    s.action_contract = action.clone();
-                                    s.show(Panel::Collection, tx)
-                                },
-                            )),
-                    ),
+                    .child(button)
+                    .child(options.absolute(size - p.icon_size(), size + 8.)),
             );
         }
         grid = grid.child(line);
@@ -249,9 +261,12 @@ pub(super) fn count(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
-pub(super) fn dimensions(width: f32) -> (f32, usize, f32) {
-    let content = (width - 70.).min((width * 0.73).clamp(560., 1350.));
-    let n = ((content + 30.) / 250.).floor().max(2.) as usize;
-    let size = ((content - 30. * (n - 1) as f32) / n as f32).floor();
-    ((width - content) * 0.5, n, size)
+pub(super) fn dimensions(p: Style, width: f32) -> (f32, usize, f32) {
+    let content = (width - 2. * (0.125 * width).max(40.))
+        .clamp(576., 1280.)
+        .max(p.k.text_size(332.))
+        .min(width - 48.);
+    let n = (((content + 24.) / 244.) as usize).max(2);
+    let size = ((content - 24. * (n - 1) as f32) / n as f32).floor();
+    ((width - (size + 24.) * n as f32 + 24.) / 2., n, size)
 }

@@ -228,6 +228,9 @@ impl State {
     pub fn step(&mut self, next: bool) {
         let Some(current) = self.view_idx else { return };
         let works = self.gallery();
+        if works.len() < 2 {
+            return;
+        }
         let Some(pos) = works
             .iter()
             .position(|(_, e)| e.work.key() == self.lib.items[current].work.key())

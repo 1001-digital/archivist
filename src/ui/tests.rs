@@ -1,0 +1,755 @@
+use super::*;
+use crate::library::{Library, Source, Store};
+use rune::rune_json::Value;
+
+fn app() -> Runtime<State> {
+    let db = Store::open(std::path::Path::new(":memory:")).unwrap();
+    let spec = AppSpec {
+        on_key: Some(crate::key),
+        ..AppSpec::new("Archivist", (1120., 820.), || unreachable!(), view)
+    };
+    let app = App::new(spec);
+    let handle = app.handle();
+    let mut rt = app
+        .init(move || State::new(db, Library::default(), Default::default(), handle, true))
+        .headless_runtime((1120., 820.), Env::default());
+    rt.update(|s, _| s.sample());
+    rt.frame(0.);
+    rt
+}
+
+fn key(rt: &mut Runtime<State>, key: Key) {
+    rt.key(KeyEvent::from(key));
+    rt.frame(0.);
+}
+
+fn focused(rt: &Runtime<State>) -> Option<String> {
+    fn walk(v: &Value) -> Option<String> {
+        if v["states"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|v| v == "focused"))
+        {
+            return v["key"].as_str().map(str::to_owned);
+        }
+        v["children"].as_array()?.iter().find_map(walk)
+    }
+    walk(&rt.accessibility_json())
+}
+fn focus(rt: &mut Runtime<State>, target: &'static str) {
+    rt.update(move |_, tx| tx.focus_and_reveal(target, true));
+    rt.frame(0.);
+    assert_eq!(focused(rt).as_deref(), Some(target));
+}
+fn find<'a>(tree: &'a Value, id: &str) -> Option<&'a Value> {
+    if tree["key"] == id {
+        return Some(tree);
+    }
+    tree["children"]
+        .as_array()?
+        .iter()
+        .find_map(|e| find(e, id))
+}
+
+#[test]
+fn theme_meets_contrast_and_scale_requirements() {
+    let theme = theme();
+    for dark in [false, true] {
+        for strong in [false, true] {
+            let k = theme.kit(
+                &KitEnv::new(dark)
+                    .increased_contrast(strong)
+                    .text_scale(1.5)
+                    .touch_controls(true),
+            );
+            let c = &k.c;
+            assert!(
+                k.text_short_of_floor().is_empty(),
+                "{:?}",
+                k.text_short_of_floor()
+            );
+            assert!(k.touch_controls());
+            assert_eq!(k.is_increased_contrast(), strong);
+            assert_eq!(k.text_size(14.), 21.);
+            let floor = if strong { 7. } else { 4.5 };
+            for neutral in [
+                c.page,
+                c.layer_01,
+                c.layer_02,
+                c.layer_03,
+                c.layer_04,
+                c.bg_button_neutral,
+                c.text_base,
+                c.text_muted,
+                c.border_base,
+                c.border_strong,
+            ] {
+                let [r, g, b, _] = neutral.premul_srgb(1.);
+                assert!(
+                    (r - g).abs() < 0.0001 && (g - b).abs() < 0.0001,
+                    "Tinted neutral {}",
+                    neutral.hex()
+                );
+            }
+            assert!(c.submit_fg.contrast(c.bg_icon_button_contrast) >= floor);
+            for fill in [c.page, c.layer_01, c.bg_button_neutral] {
+                for ink in [
+                    c.text_base,
+                    c.text_muted,
+                    c.text_accent,
+                    c.success.fg,
+                    c.warning.fg,
+                    c.danger.fg,
+                ] {
+                    assert!(
+                        ink.contrast(fill) >= floor,
+                        "{} / {} = {}",
+                        ink.hex(),
+                        fill.hex(),
+                        ink.contrast(fill)
+                    );
+                }
+                assert!(
+                    c.border_focus.contrast(fill) >= 3.,
+                    "focus {:?} / {fill:?}",
+                    c.border_focus
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn tabs_search_and_settings_use_the_keyboard() {
+    let mut rt = app();
+    focus(&mut rt, "Gallery");
+    key(&mut rt, Key::Right);
+    assert!(rt.state.tab == Tab::Files);
+    key(&mut rt, Key::Command('f'));
+    assert_eq!(rt.state.panel, Panel::Search);
+    assert_eq!(focused(&rt).as_deref(), Some("input"));
+    key(&mut rt, Key::Text("orbit".into()));
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.panel, Panel::None);
+    assert_eq!(rt.state.page_files().len(), 1);
+    rt.click("clear-filter");
+    assert_eq!(rt.state.page_files().len(), 6);
+    focus(&mut rt, "settings");
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.panel, Panel::Settings);
+    let tree = rt.accessibility_json();
+    assert_eq!(find(&tree, "login").unwrap()["role"], "switch");
+    focus(&mut rt, "segment0");
+    key(&mut rt, Key::Right);
+    assert_eq!(rt.state.lib.settings.theme, 1);
+    key(&mut rt, Key::Right);
+    assert_eq!(rt.state.lib.settings.theme, 2);
+    key(&mut rt, Key::Escape);
+    assert_eq!(rt.state.panel, Panel::None);
+    assert_eq!(focused(&rt).as_deref(), Some("settings"));
+}
+
+#[test]
+fn file_sort_cursor_and_activation_are_independent_of_gallery() {
+    let mut rt = app();
+    rt.click("Files");
+    let atlas = rt.state.page_files()[0].id.clone();
+    assert!(rt.state.page_files()[0].file.name.starts_with("Atlas"));
+    rt.click("file-0");
+    assert_eq!(rt.state.panel, Panel::Detail);
+    assert_eq!(rt.state.file_table.cursor(), Some(atlas.as_str()));
+    key(&mut rt, Key::Escape);
+    assert_eq!(focused(&rt).as_deref(), Some("files-list"));
+    key(&mut rt, Key::Down);
+    assert_eq!(rt.state.panel, Panel::None);
+    assert_eq!(
+        rt.state.file_table.cursor(),
+        Some(rt.state.page_files()[1].id.as_str())
+    );
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.panel, Panel::Detail);
+    assert!(rt.state.file.as_ref().unwrap().name.starts_with("Drift"));
+    key(&mut rt, Key::Escape);
+    rt.click("name");
+    assert!(rt.state.page_files()[0].file.name.starts_with("Signal"));
+    assert!(!rt.state.reverse);
+    rt.click("Gallery");
+    rt.click("gallery-sort-trigger");
+    assert!(rt.state.sort_menu.is_open());
+    key(&mut rt, Key::Down);
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.reverse);
+    assert!(!rt.state.sort_menu.is_open());
+    rt.click("Files");
+    assert_eq!(rt.state.page_files()[5].id, atlas);
+}
+
+#[test]
+fn manage_fits_empty_content_and_only_offers_to_clear_an_active_account() {
+    let mut rt = app();
+    rt.update(|s, _| s.goto(Tab::Collections));
+    rt.frame(0.);
+    focus(&mut rt, "filter");
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.panel, Panel::Filter);
+    assert!(rt.presented("manage-help").is_some());
+    assert!(rt.presented("all").is_none());
+    let empty_height = rt.presented("dialog").unwrap().0[3];
+    assert!(empty_height < 200.);
+    rt.update(|s, _| {
+        s.lib.sources.push(Source {
+            title: "Alice".into(),
+            address: "alice".into(),
+            account: true,
+            multi: false,
+        });
+        s.lib.active_account = "alice".into();
+        s.lib.hidden.insert("first".into(), "First".into());
+        s.lib.removed.insert("second".into(), "Second".into());
+    });
+    rt.frame(0.);
+    assert!(rt.presented("manage-help").is_none());
+    assert!(rt.presented("dialog").unwrap().0[3] > empty_height);
+    assert!(rt.presented("restore-first").is_some());
+    assert!(rt.presented("restore-second").is_some());
+    focus(&mut rt, "all");
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.lib.active_account.is_empty());
+    assert_eq!(rt.state.panel, Panel::None);
+    assert!(rt.state.lib.hidden.contains_key("first"));
+    assert!(rt.state.lib.removed.contains_key("second"));
+}
+
+#[test]
+fn changing_import_mode_preserves_ids_and_clears_their_validation_error() {
+    let mut rt = app();
+    rt.update(|s, _| {
+        s.scope = Some(Source {
+            title: "Orbit".into(),
+            address: "orbit".into(),
+            account: false,
+            multi: true,
+        });
+        s.ids = TextEdit::new("42, 43");
+        s.field_error = Some(("token-ids", "Try again".into()));
+        s.panel = Panel::Scope;
+    });
+    rt.frame(0.);
+    assert!(rt.presented("token-ids").is_some());
+    rt.click("scope-account");
+    assert!(rt.state.scope.as_ref().unwrap().account);
+    assert!(rt.state.field_error.is_none());
+    assert!(rt.presented("token-ids").is_none());
+    focus(&mut rt, "scope-account");
+    key(&mut rt, Key::Right);
+    assert!(!rt.state.scope.as_ref().unwrap().account);
+    assert!(rt.presented("token-ids").is_some());
+    assert_eq!(rt.state.ids.text, "42, 43");
+    assert!(rt.state.scan.is_none());
+}
+
+#[test]
+fn review_exposes_mixed_selection_and_toggles_across_pages() {
+    let mut rt = app();
+    rt.update(|s, _| {
+        s.review.source = Some(Source {
+            title: "Test".into(),
+            address: "Test".into(),
+            account: true,
+            multi: false,
+        });
+        s.review.rows = vec![s.lib.items[0].work.clone(); 52];
+        s.review.rows[51].spam = "Promotion".into();
+        s.review.selected.insert(1);
+        s.panel = Panel::Review;
+    });
+    rt.frame(0.);
+    let tree = rt.accessibility_json();
+    assert_eq!(find(&tree, "spam").unwrap()["role"], "switch");
+    for key in ["all", "collection-0"] {
+        let group = find(&tree, key).unwrap();
+        assert_eq!(group["role"], "check-box");
+        assert!(
+            group["states"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "mixed"),
+            "{key} {:?}",
+            group["states"]
+        );
+    }
+    focus(&mut rt, "collection-0");
+    key(&mut rt, Key::Text(" ".into()));
+    assert_eq!(rt.state.review.selected.len(), 51);
+    assert!(!rt.state.review.selected.contains(&51));
+    rt.click("select-1");
+    assert_eq!(rt.state.review.selected.len(), 50);
+    rt.click("clear");
+    assert!(rt.state.review.selected.is_empty());
+    rt.click("spam");
+    rt.click("all");
+    assert_eq!(rt.state.review.selected.len(), 52);
+    rt.click("spam");
+    rt.click("all");
+    assert_eq!(rt.state.review.selected, [51].into());
+    rt.click("clear");
+    assert!(rt.state.review.selected.is_empty());
+}
+
+#[test]
+fn stats_arrows_skip_empty_cells_and_open_the_same_work_as_a_click() {
+    let mut rt = app();
+    rt.update(|s, _| {
+        for e in &mut s.lib.items {
+            e.work.image = "inline:art".into()
+        }
+        s.goto(Tab::Stats);
+    });
+    rt.frame(0.);
+    let a = rt.state.lib.items[3].work.contract().to_owned();
+    let d = rt.state.lib.items[2].work.contract().to_owned();
+    let name = format!("stats-{a}");
+    rt.update(move |_, tx| tx.focus(name, true));
+    rt.frame(0.);
+    key(&mut rt, Key::Right);
+    assert_eq!(focused(&rt), Some(format!("stats-{a}-Onchain")));
+    key(&mut rt, Key::Down);
+    assert_eq!(focused(&rt), Some(format!("stats-{d}-Onchain")));
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.filter, d);
+    assert!(rt.state.stat == Some(Stat::Onchain));
+    rt.click("to-stats");
+    rt.click(&format!("stats-{d}-Onchain"));
+    assert_eq!(rt.state.filter, d);
+    assert!(rt.state.stat == Some(Stat::Onchain));
+}
+
+#[test]
+fn narrow_gallery_keeps_the_category_visible_beside_retry_and_sort() {
+    let mut rt = app();
+    rt.set_viewport((720., 580.), 1.);
+    rt.update(|s, _| {
+        s.stat = Some(Stat::Broken);
+        let w = &mut s.lib.items[0].work;
+        w.image.clear();
+        w.issue = "Missing media".into();
+    });
+    rt.frame(0.);
+    let [x, _, width, _] = rt.presented("category-title").unwrap().0;
+    assert!(width >= 48.);
+    assert!(x + width < rt.presented("clear-stat").unwrap().0[0]);
+    rt.click("clear-stat");
+    assert!(rt.state.stat.is_none());
+    assert!(rt.presented("retry-broken").is_none());
+}
+
+#[test]
+fn artwork_options_keep_the_copy_target_in_place() {
+    let mut rt = app();
+    rt.update(|s, _| {
+        s.lib.items[0].work.animation = "animation".into();
+        s.open_art(0);
+    });
+    rt.frame(0.);
+    rt.click("show-image");
+    assert!(rt.state.still);
+    focus(&mut rt, "show-image");
+    key(&mut rt, Key::Left);
+    assert_eq!(rt.state.view_idx, Some(0));
+    assert!(!rt.state.still);
+    rt.click("art-options");
+    let target = rt.presented("copy-contract").unwrap().0;
+    rt.click("copy-contract");
+    assert!(rt.presented("copied").is_some());
+    assert_eq!(rt.presented("copy-contract").unwrap().0, target);
+}
+
+#[test]
+fn artwork_options_protect_removal_and_version_navigation_wraps() {
+    let mut rt = app();
+    rt.update(|s, _| {
+        let old = s.lib.items[0].clone();
+        s.lib.items.push(old);
+        s.open_art(0)
+    });
+    rt.frame(0.);
+    rt.click("next-art");
+    assert_ne!(rt.state.view_idx, Some(0));
+    rt.click("previous-art");
+    assert_eq!(rt.state.view_idx, Some(6));
+    rt.click("art-options");
+    rt.click("remove");
+    assert_eq!(focused(&rt).as_deref(), Some("cancel"));
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.panel, Panel::None);
+    assert_eq!(rt.state.lib.items.len(), 7);
+    rt.click("access");
+    rt.click("confirm");
+    assert!(rt.state.player.network);
+    rt.click("access");
+    rt.click("confirm");
+    assert!(!rt.state.player.network);
+}
+
+#[test]
+fn scaled_controls_fit_small_windows_with_and_without_chrome() {
+    use rune::Direction;
+    for (rtl, chrome) in [(false, 0.), (false, 84.), (true, 0.), (true, 84.)] {
+        let db = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let mut rt = if rtl {
+            crate::tests::library_view(db, Library::default(), |s, cx| {
+                view(s, cx).dir(Direction::Rtl)
+            })
+        } else {
+            crate::tests::library_ui(db, Library::default())
+        };
+        rt.update(|s, _| {
+            s.sample();
+            s.lib.items[0].work.title = "Title ".repeat(30);
+            s.lib.items[0].work.animation = "other".into();
+            s.lib.items[0].work.token.as_mut().unwrap().id = "1234567890".repeat(7);
+            s.lib.items[1].work.image.clear();
+            s.lib.items[1].work.issue = "Unavailable".into();
+        });
+        rt.set_viewport((720., 580.), 2.);
+        rt.set_chrome_insets(rune::ChromeInsets::new(chrome, 0., 56.));
+        rt.set_system_increased_contrast(true);
+        rt.set_system_text_scale(2.);
+        rt.set_touch_controls(true);
+        rt.frame(0.);
+        for (tab, keys) in [
+            (Tab::Gallery, &["sources", "gallery-sort-trigger"][..]),
+            (Tab::Activity, &["retry", "cancel-5"]),
+            (Tab::Files, &["pin"]),
+            (Tab::Collections, &["filter"]),
+            (Tab::Stats, &["retry-broken", "sources"]),
+        ] {
+            rt.update(move |s, _| s.goto(tab));
+            rt.frame(0.);
+
+            for k in [
+                "Collections",
+                "Gallery",
+                "Files",
+                "Activity",
+                "Stats",
+                "settings",
+                "node",
+            ]
+            .iter()
+            .chain(keys)
+            {
+                let [x, y, w, h] = rt.presented(k).unwrap_or_else(|| panic!("missing {k}")).0;
+                if x < -1.
+                    || x + w > 721.
+                    || y < 0.
+                    || (y + h > 581. && *k != "retry-broken")
+                    || w < 20.
+                    || h < 24.
+                {
+                    panic!("clipped {k} {x} {y} {w} {h}");
+                }
+            }
+            assert!(
+                rt.overflow_warnings().is_empty(),
+                "{:?}",
+                rt.overflow_warnings()
+            );
+        }
+        rt.update(|s, _| {
+            s.goto(Tab::Gallery);
+            s.open_art(0);
+        });
+        rt.frame(0.);
+        assert!(
+            rt.overflow_warnings().is_empty(),
+            "{:?}",
+            rt.overflow_warnings()
+        );
+        for p in [
+            Panel::Settings,
+            Panel::Artwork,
+            Panel::Remove,
+            Panel::Search,
+            Panel::Account,
+            Panel::Pin,
+        ] {
+            rt.update(move |s, tx| s.show(p, tx));
+            rt.frame(0.);
+            assert!(
+                rt.overflow_warnings().is_empty(),
+                "{p:?} {:?}",
+                rt.overflow_warnings()
+            );
+        }
+    }
+}
+
+#[test]
+fn folders_and_search_keep_duplicate_filenames_distinct() {
+    let mut rt = app();
+    rt.click("Files");
+    rt.update(|s, tx| {
+        let mut a = s.snap.files["Orbit"].clone();
+        let mut b = s.snap.files["Drift"].clone();
+        a.name = "index.svg".into();
+        b.name = a.name.clone();
+        let mut folder = a.clone();
+        folder.dir = true;
+        folder.cid = "parent".into();
+        s.enter_folder(folder, vec![a, b], tx);
+    });
+    rt.frame(0.);
+    let ids = rt
+        .state
+        .page_files()
+        .iter()
+        .map(|r| r.id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+    rt.click("name");
+    assert_eq!(rt.state.page_files()[0].id, ids[1]);
+    key(&mut rt, Key::Command('k'));
+    key(&mut rt, Key::Text("missing".into()));
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.query.text.is_empty());
+    assert_eq!(rt.state.page_files().len(), 2);
+    rt.click("file-0");
+    assert_eq!(rt.state.file_path, "parent/index.svg");
+    key(&mut rt, Key::Escape);
+    rt.click("up");
+    assert_eq!(rt.state.page_files().len(), 6);
+    assert!(rt.state.current_folder().is_none());
+}
+
+#[test]
+fn settings_and_account_validation_target_the_editor() {
+    let mut rt = app();
+    key(&mut rt, Key::Command('n'));
+    assert_eq!(focused(&rt).as_deref(), Some("input"));
+    key(&mut rt, Key::Text("bad".into()));
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.field_error.as_ref().unwrap().0, "address");
+    key(&mut rt, Key::Escape);
+    rt.update(|s, _| s.key_value = "session-value".into());
+    key(&mut rt, Key::Command(','));
+    assert!(rt.state.rpc.is_secure() && rt.state.api.is_secure());
+    let tree = rune::rune_json::to_string(&rt.accessibility_json()).unwrap();
+    assert!(!tree.contains("session-value"));
+    rt.update(|s, _| {
+        s.external = TextEdit::new("not a node");
+        s.api = TextEdit::new("unsaved").secure();
+    });
+    rt.frame(0.);
+    rt.click("confirm");
+    assert_eq!(rt.state.field_error.as_ref().unwrap().0, "external");
+    assert_eq!(focused(&rt).as_deref(), Some("input"));
+    rt.click("cancel");
+    rt.click("settings");
+    assert_eq!(rt.state.api.text, "session-value");
+}
+
+#[test]
+fn expand_and_restore_preserve_artwork_and_keyboard_navigation() {
+    let mut rt = app();
+    rt.update(|s, _| {
+        s.open_art(0);
+        s.player.network = true;
+        s.still = true;
+    });
+    rt.frame(0.);
+    let original = rt.presented("artwork-media").unwrap().0;
+    rt.click("fullscreen");
+    assert_eq!(rt.state.panel, Panel::ExpandedArtwork);
+    assert!(rt.take_full_screen_request().is_none());
+    assert_eq!(
+        rt.presented("expanded-media").unwrap().0,
+        [0., 56., 1120., 764.]
+    );
+    assert_eq!(focused(&rt).as_deref(), Some("restore-viewer"));
+    assert!(find(&rt.accessibility_json(), "settings").is_none());
+    rt.click("restore-viewer");
+    assert_eq!(rt.state.panel, Panel::None);
+    assert_eq!(rt.state.view_idx, Some(0));
+    assert!(rt.state.player.network && rt.state.still);
+    assert_eq!(rt.presented("artwork-media").unwrap().0, original);
+    assert_eq!(focused(&rt).as_deref(), Some("fullscreen"));
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Right);
+    assert_ne!(rt.state.view_idx, Some(0));
+    assert_eq!(rt.state.panel, Panel::ExpandedArtwork);
+    rt.click("expanded-previous-art");
+    assert_eq!(rt.state.view_idx, Some(0));
+    rt.set_viewport((720., 580.), 2.);
+    rt.set_chrome_insets(ChromeInsets::new(88., 0., 56.).with_top(25.));
+    rt.frame(0.);
+    assert_eq!(
+        rt.presented("expanded-media").unwrap().0,
+        [0., 81., 720., 499.]
+    );
+    key(&mut rt, Key::Escape);
+    assert_eq!(rt.state.panel, Panel::None);
+    assert_eq!(rt.state.view_idx, Some(0));
+    assert_eq!(focused(&rt).as_deref(), Some("fullscreen"));
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.view_idx.is_none());
+}
+
+#[test]
+fn expanded_html_returns_to_the_running_preview_before_file_details() {
+    let mut rt = app();
+    rt.update(|s, _| {
+        s.goto(Tab::Files);
+        let mut f = s.snap.files["Orbit"].clone();
+        f.name = "index.html".into();
+        f.mime = Some("text/html".into());
+        s.open_file(f);
+        s.play_html(true);
+    });
+    rt.frame(0.);
+    let request = rt.state.file_player.as_ref().unwrap().request.clone();
+    for escape in [true, false] {
+        rt.click("fullscreen-html");
+        assert_eq!(rt.state.panel, Panel::ExpandedHtml);
+        assert!(rt.take_full_screen_request().is_none());
+        assert!(rt.presented("expanded-media").is_some());
+        if escape {
+            key(&mut rt, Key::Escape)
+        } else {
+            rt.click("restore-viewer")
+        }
+        assert_eq!(rt.state.panel, Panel::Html);
+        assert_eq!(focused(&rt).as_deref(), Some("fullscreen-html"));
+        let player = rt.state.file_player.as_ref().unwrap();
+        assert!(player.network && std::sync::Arc::ptr_eq(&request, &player.request));
+    }
+    key(&mut rt, Key::Escape);
+    assert_eq!(rt.state.panel, Panel::Detail);
+    assert!(rt.state.file_player.is_none());
+}
+
+#[test]
+fn detached_viewer_follows_the_selected_work_and_system_fullscreen() {
+    let db = Store::open(std::path::Path::new(":memory:")).unwrap();
+    let mut rt = crate::tests::library_view(db, Library::default(), detached);
+    rt.update(|s, _| {
+        s.sample();
+        s.pop_idx = Some(0);
+        s.player.network = true;
+        s.open_art(0);
+    });
+    rt.frame(0.);
+    assert!(rt.state.player.network);
+    rt.update(|s, _| s.open_art(1));
+    rt.frame(0.);
+    assert_eq!(rt.state.pop_idx, Some(1));
+    assert!(rt.state.view_idx.is_none() && !rt.state.player.network);
+    for full in [false, true] {
+        rt.set_full_screen(full);
+        rt.frame(0.);
+        let tree = rt.accessibility_json();
+        let button = find(&tree, "detached-fullscreen").unwrap();
+        assert_eq!(
+            button["name"],
+            if full {
+                "Exit full screen"
+            } else {
+                "Enter full screen"
+            },
+            "{button}"
+        );
+    }
+    key(&mut rt, Key::Escape);
+    assert!(rt.take_full_screen_request().is_some());
+    assert_eq!(rt.state.pop_idx, Some(1));
+    rt.set_full_screen(false);
+    rt.frame(0.);
+    rt.click("reattach");
+    assert_eq!(rt.state.view_idx, Some(1));
+    assert!(rt.state.pop_idx.is_none());
+}
+
+#[test]
+fn unavailable_artwork_offers_recovery_without_playback_actions() {
+    let mut rt = app();
+    rt.update(|s, _| {
+        let w = &mut s.lib.items[0].work;
+        w.image.clear();
+        w.issue = "No media".into();
+        s.open_art(0);
+    });
+    rt.frame(0.);
+    for key in ["fullscreen", "pop", "access"] {
+        assert!(rt.presented(key).is_none());
+    }
+    assert!(rt.presented("retry-current").is_some());
+}
+
+#[test]
+fn a_single_gallery_item_keeps_its_session_on_arrow_keys() {
+    let mut rt = app();
+    rt.update(|s, _| {
+        s.filter = s.lib.items[0].work.contract().to_owned();
+        s.open_art(0);
+        s.player.network = true;
+    });
+    rt.frame(0.);
+    let request = rt.state.player.request.clone();
+    for arrow in [Key::Left, Key::Right] {
+        key(&mut rt, arrow);
+        assert!(rt.state.player.network);
+        assert!(std::sync::Arc::ptr_eq(&request, &rt.state.player.request));
+    }
+}
+
+#[test]
+fn activity_removal_names_the_artwork_and_cancel_keeps_it() {
+    let mut rt = app();
+    rt.click("Activity");
+    let tree = rt.accessibility_json();
+    let remove = find(&tree, "cancel-0").unwrap();
+    assert_eq!(remove["name"], "Remove artwork version Orbit #42…");
+    rt.click("cancel-0");
+    assert_eq!(rt.state.panel, Panel::Remove);
+    assert_eq!(focused(&rt).as_deref(), Some("cancel"));
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.lib.items.len(), 6);
+}
+
+#[test]
+fn account_switcher_marks_the_current_row_and_keeps_refresh_separate() {
+    let mut rt = app();
+    rt.update(|s, _| {
+        s.lib.sources.push(Source {
+            title: "studio.eth".into(),
+            address: "alice".into(),
+            account: true,
+            multi: false,
+        });
+        s.lib
+            .accounts
+            .insert("alice".into(), [s.lib.items[0].work.key()].into());
+        s.goto(Tab::Collections);
+    });
+    rt.frame(0.);
+    let checked = |rt: &Runtime<State>, key: &str| {
+        let [x, y, w, h] = rt.presented(key).unwrap().0;
+        let [left, top, width, height] = rt.presented("current-source").unwrap().0;
+        assert!(left >= x && top >= y && left + width <= x + w && top + height <= y + h);
+    };
+    rt.click("sources");
+    checked(&rt, "all-accounts");
+    let [x, _, w, _] = rt.presented("source-0").unwrap().0;
+    assert!(x + w < rt.presented("refresh-0").unwrap().0[0]);
+    rt.click("source-0");
+    assert_eq!(rt.state.collections().len(), 1);
+    rt.click("sources");
+    checked(&rt, "source-0");
+    focus(&mut rt, "all-accounts");
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.panel, Panel::None);
+    assert_eq!(rt.state.collections().len(), 6);
+    rt.click("sources");
+    checked(&rt, "all-accounts");
+}

@@ -14,8 +14,16 @@ pub struct Thumbnail {
 }
 
 pub fn pixel_size([w, h]: [u32; 2], available: f32) -> [f32; 2] {
-    let fit = available / w.max(h) as f32;
-    let scale = if fit < 1. { fit } else { fit.floor().min(2.) };
+    pixel_fit(
+        [w, h],
+        available.min(w as f32 * 2.),
+        available.min(h as f32 * 2.),
+    )
+}
+
+pub fn pixel_fit([w, h]: [u32; 2], width: f32, height: f32) -> [f32; 2] {
+    let fit = (width / w as f32).min(height / h as f32);
+    let scale = if fit < 1. { fit } else { fit.floor() };
     [w as f32 * scale, h as f32 * scale]
 }
 
@@ -83,7 +91,7 @@ fn pixel_art(data: &[u8]) -> Option<Preview> {
     let mut rgba = Vec::with_capacity((width * height * scale * scale * 4) as usize);
     for row in pixels.chunks_exact(width as usize * 4) {
         let start = rgba.len();
-        for pixel in row.chunks_exact(4) {
+        for pixel in row.as_chunks::<4>().0 {
             for _ in 0..scale {
                 rgba.extend_from_slice(pixel);
             }
@@ -212,7 +220,7 @@ mod tests {
             panic!("expected pixel grid")
         };
         assert_eq!((width, height), (288, 96));
-        for (i, pixel) in rgba.chunks_exact(4).enumerate() {
+        for (i, pixel) in rgba.as_chunks::<4>().0.iter().copied().enumerate() {
             if (4..8).contains(&(i % 288)) && i / 288 < 4 {
                 assert_eq!(pixel, [255, 0, 0, 255]);
             } else {

@@ -7,46 +7,134 @@ use rune::*;
 use std::collections::{HashMap, HashSet};
 mod collections;
 mod dialogs;
+mod files;
+mod palette;
 mod stats;
+#[cfg(test)]
+mod tests;
+mod viewer;
 
-pub const TITLEBAR_HEIGHT: f32 = 62.;
-const STATUS_HEIGHT: f32 = 43.;
+use rune_kit_core::{
+    Button, ButtonMetrics, ButtonVariant as B, ControlSize as Size, FieldMetrics, IconButton,
+    IconButtonMetrics, IconButtonVariant, Kit, KitEnv, KitTheme, TextInput,
+    headless::{TabItem, Tabs},
+};
+
+pub const TITLEBAR_HEIGHT: f32 = 56.;
+const STATUS_HEIGHT: f32 = 36.;
+
+pub(crate) fn theme() -> KitTheme {
+    KitTheme::new(|env| {
+        let mut k = palette::kit(env);
+        k.ty.ui = TextStyle::new(14., 400.).lh(20.);
+        k.ty.ui_medium = TextStyle::new(14., 500.).lh(20.);
+        k.ty.text_small = TextStyle::new(13., 400.).lh(18.);
+        k.ty.text_small_medium = TextStyle::new(13., 500.).lh(18.);
+        k.ty.small = k.ty.text_small;
+        k.ty.small_medium = k.ty.text_small_medium;
+        k.radius.md = 6.;
+        k.radius.lg = 8.;
+        let mut btn = ButtonMetrics::kit(&k);
+        btn.small.height = 28.;
+        btn.small.radius = 6.;
+        btn.regular.height = 32.;
+        btn.large.height = 36.;
+        k.metrics.button = Some(btn);
+        k.metrics.field = Some(FieldMetrics {
+            height: 32.,
+            large_height: 36.,
+            padding_x: 10.,
+            focus_width: 2.,
+            ..FieldMetrics::kit(&k)
+        });
+        let mut icons = IconButtonMetrics::kit(&k);
+        icons.small.size = 28.;
+        icons.regular.size = 32.;
+        icons.large.size = 36.;
+        k.metrics.icon_button = Some(icons);
+        let mut k = k.with_text_scale(env.text_scale);
+        if env.increased_contrast {
+            k = k.increased_contrast();
+        }
+        k.metrics.checkbox = Some(rune_kit_core::CheckboxColors {
+            fill: k.c.text_accent,
+            border: k.c.text_accent,
+            mark: k.c.page,
+            unchecked_border: Some(k.c.text_muted),
+            ..rune_kit_core::CheckboxColors::kit(&k)
+        });
+        k.legible_text()
+    })
+}
+
+fn kit(s: &State, cx: &Cx<State>) -> std::rc::Rc<Kit> {
+    let mut env = KitEnv::of(cx);
+    env.dark = match s.lib.settings.theme {
+        1 => false,
+        2 => true,
+        _ => env.dark,
+    };
+    s.theme.kit(&env)
+}
 
 #[derive(Clone, Copy)]
-struct Style {
+struct Style<'a> {
+    k: &'a std::rc::Rc<Kit>,
     bg: Color,
     fg: Color,
     muted: Color,
     line: Color,
     soft: Color,
-    green: Color,
-    red: Color,
+    accent: Color,
+    success: Color,
+    warning: Color,
+    danger: Color,
 }
-fn style(s: &State, cx: &Cx<State>) -> Style {
-    let dark = match s.lib.settings.theme {
-        1 => false,
-        2 => true,
-        _ => cx.system_dark(),
-    };
-    let c = |a, b| Color::srgb(if dark { b } else { a });
-    Style {
-        bg: c(0xfcfcfa, 0x181918),
-        fg: c(0x222320, 0xf1f1ed),
-        muted: c(0x686963, 0xacada7),
-        line: c(0xe8e8e4, 0x343533),
-        soft: c(0xf0f0ec, 0x282926),
-        green: c(0x348765, 0x68c89f),
-        red: c(0xab4334, 0xff9a87),
+impl<'a> Style<'a> {
+    fn icon_size(self) -> f32 {
+        let side = self
+            .k
+            .metrics
+            .icon_button
+            .as_ref()
+            .map_or(32., |m| m.regular.size);
+        if self.k.touch_controls() {
+            side.max(44.)
+        } else {
+            side
+        }
     }
-}
-fn label(t: impl Into<String>, size: f32, weight: f32, c: Color) -> El {
-    text(t.into())
-        .font(
-            TextStyle::new(size, weight)
-                .lh(size + 5.)
-                .tracking(-size * 0.012),
-        )
-        .color(c)
+    fn status_height(self) -> f32 {
+        STATUS_HEIGHT
+            .max(self.k.text_size(28.) + 8.)
+            .max(if self.k.touch_controls() { 48. } else { 0. })
+    }
+    fn new(k: &'a std::rc::Rc<Kit>) -> Self {
+        let c = &k.c;
+        Self {
+            k,
+            bg: c.page,
+            fg: c.text_base,
+            muted: c.text_muted,
+            line: c.border_base,
+            soft: c.layer_01,
+            accent: c.text_accent,
+            success: c.success.fg,
+            warning: c.warning.fg,
+            danger: c.danger.fg,
+        }
+    }
+    fn label(self, t: impl Into<String>, size: f32, weight: f32, c: Color) -> El {
+        let size = self.k.text_size(size);
+        text(t.into())
+            .font(
+                TextStyle::new(size, weight)
+                    .lh(size + if size >= 18. { 6. } else { 5. })
+                    .tracking(if size >= 20. { -0.55 } else { 0. })
+                    .features("'tnum' 1"),
+            )
+            .color(c)
+    }
 }
 fn gap() -> El {
     el().grow(1.)
@@ -105,29 +193,95 @@ fn press(
         .label(desc.into())
         .role("button")
         .focusable(true)
+        .focus_ring(2., 2., p.k.c.border_focus)
         .radius(6.)
-        .hover(p.soft)
-        .press(p.line)
+        .hover(p.k.c.hover)
+        .press(p.k.c.pressed)
         .center_y()
         .gap(6.)
         .on_press(f)
+        .press_on_return()
+}
+
+fn navigation(
+    s: &State,
+    p: Style,
+    key: &str,
+    title: &str,
+    f: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    press(p, key, title, f)
+        .min_h(32.)
+        .px(6.)
+        .child(p.label(title, 14., 500., p.accent))
+        .child(icon(s, "chevron-right", 15., p.accent))
+}
+
+fn back_link(
+    s: &State,
+    p: Style,
+    key: &str,
+    title: &str,
+    f: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    press(p, key, title, f)
+        .min_h(32.)
+        .px(6.)
+        .child(icon(s, "chevron-left", 15., p.accent))
+        .child(p.label(title, 14., 500., p.accent))
+}
+
+fn option_row(
+    p: Style,
+    key: &str,
+    title: &str,
+    detail: &str,
+    f: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let mut label = col()
+        .grow(1.)
+        .min_w(0.)
+        .gap(4.)
+        .child(p.label(title, 15., 500., p.fg).w_full().wrap());
+    if !detail.is_empty() {
+        label = label.child(p.label(detail, 13., 400., p.muted).w_full().wrap());
+    }
+    press(p, key, title, f)
+        .description(detail)
+        .w_full()
+        .min_h(44.)
+        .px(8.)
+        .py(10.)
+        .gap(16.)
+        .focus_ring(2., -2., p.k.c.border_focus)
+        .child(label)
+}
+
+fn action(
+    p: Style,
+    key: &str,
+    caption: &str,
+    variant: B,
+    size: Size,
+    f: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    Button::new(caption)
+        .variant(variant)
+        .control_size(size)
+        .on_press(f)
+        .build(p.k)
+        .press_on_return()
+        .focus_ring(2., 2., p.k.c.border_focus)
+        .key(key.to_owned())
 }
 fn btn(p: Style, key: &str, caption: &str, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    press(p, key, caption, f)
-        .px(11.)
-        .h(34.)
-        .center()
-        .child(label(caption, 14., 500., p.fg))
+    action(p, key, caption, B::Neutral, Size::Regular, f)
+}
+fn small(p: Style, key: &str, caption: &str, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    action(p, key, caption, B::Neutral, Size::Small, f)
 }
 fn primary(p: Style, key: &str, caption: &str, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    press(p, key, caption, f)
-        .px(17.)
-        .h(37.)
-        .center()
-        .fill(p.fg)
-        .hover(p.fg.alpha(0.86))
-        .press(p.fg.alpha(0.7))
-        .child(label(caption, 14., 540., p.bg))
+    action(p, key, caption, B::Submit, Size::Regular, f)
 }
 fn glyph(
     s: &State,
@@ -137,16 +291,30 @@ fn glyph(
     hint: &str,
     f: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    press(p, key, hint, f)
-        .size(34., 34.)
-        .center()
-        .help(hint.to_owned())
-        .child(icon(s, name, 17., p.fg))
+    let mask = s.icons.get(name).cloned();
+    let size = p.k.text_size(17.).clamp(16., 22.);
+    IconButton::from_el_with(move |ink| {
+        let image = el().size(size, size);
+        if let Some(i) = &mask {
+            image.pixels(i.pixels()).pixels_tint(ink)
+        } else {
+            image
+        }
+    })
+    .variant(IconButtonVariant::Ghost)
+    .label(hint)
+    .help(hint)
+    .on_press(f)
+    .build(p.k)
+    .press_on_return()
+    .focus_ring(2., 0., p.k.c.border_focus)
+    .key(key.to_owned())
 }
 fn open(which: Panel) -> impl Fn(&mut State, &mut Tx) {
     move |s, tx| s.show(which, tx)
 }
 fn field(
+    s: &State,
     p: Style,
     model: &TextEdit,
     key: &str,
@@ -154,25 +322,73 @@ fn field(
     edit: fn(&mut State) -> &mut TextEdit,
     on_enter: Action,
 ) -> El {
-    row()
-        .w_full()
-        .h(44.)
-        .center_y()
-        .px(13.)
-        .border(1., p.line)
-        .radius(7.)
-        .child(
-            text_input(model, TextStyle::new(14., 400.))
-                .key(key.to_owned())
-                .label(hint.to_owned())
-                .single_line()
-                .placeholder(hint.to_owned(), p.muted)
-                .color(p.fg)
-                .grow(1.)
-                .min_w(0.)
-                .on_edit(edit)
-                .on_submit(on_enter),
-        )
+    let account = key == "owner" || key == "address" && s.panel == Panel::Account;
+    let title = match key {
+        "address" if !account => "File or account",
+        "owner" | "address" => "Ethereum address or ENS name",
+        "search-input" => "Search term",
+        "token-ids" => "Token IDs or ranges",
+        "external" => "Additional Kubo API · Optional",
+        "rpc" => "Ethereum mainnet RPC",
+        "api" => "EVM.NOW discovery API key · Optional",
+        _ => hint,
+    };
+    let error = s
+        .field_error
+        .as_ref()
+        .filter(|(k, _)| *k == key)
+        .map(|(_, e)| e.as_str());
+    let mut input = TextInput::new(model)
+        .text_style(p.k.ty.ui)
+        .width(None)
+        .label(title)
+        .placeholder(hint)
+        .on_edit(edit)
+        .on_change(|s: &mut State, _: &mut Tx| s.field_error = None)
+        .invalid(error.is_some())
+        .on_submit(on_enter);
+    if model.is_secure() {
+        input = input.secure();
+    }
+    if account {
+        input = input.large().disabled(s.importing);
+    }
+    if let Some(message) = error {
+        input = input.description(message);
+    }
+    let mut control = input.build(p.k).key(key.to_owned());
+    if error.is_none() {
+        control = control.border(1., p.k.c.border_strong);
+    }
+    if account {
+        control = row()
+            .center_y()
+            .w_full()
+            .gap(10.)
+            .child(el().grow(1.).min_w(0.).child(control))
+            .child(
+                Button::new("Browse")
+                    .variant(B::Submit)
+                    .control_size(Size::Large)
+                    .disabled(s.importing)
+                    .on_press(|s: &mut State, _: &mut Tx| s.import_account())
+                    .build(p.k)
+                    .press_on_return()
+                    .key("browse"),
+            );
+    }
+    let mut title = title.to_owned();
+    if key == "rpc"
+        && let Ok(url) = url::Url::parse(model.text.trim())
+        && let Some(host) = url.host_str()
+    {
+        title.push_str(&format!(" · {host}"));
+    }
+    rune_kit_core::Field::new()
+        .label(title)
+        .error_opt(error)
+        .control(control)
+        .build(p.k)
 }
 fn scroll(key: &str) -> El {
     col()
@@ -184,97 +400,121 @@ fn scroll(key: &str) -> El {
             stick_bottom: false,
         })
 }
-fn header(s: &State, p: Style) -> El {
-    let mut bar = row()
-        .h(TITLEBAR_HEIGHT - 1.) // The divider occupies the last point.
+const TABS: [(&str, Tab, f32); 5] = [
+    ("Collections", Tab::Collections, 78.),
+    ("Gallery", Tab::Gallery, 50.),
+    ("Files", Tab::Files, 32.),
+    ("Activity", Tab::Activity, 53.),
+    ("Stats", Tab::Stats, 36.),
+];
+fn header(s: &State, p: Style, w: f32, insets: ChromeInsets) -> El {
+    let active = TABS.iter().position(|t| t.1 == s.tab).unwrap();
+    let mut tabs = Tabs::new("navigation")
+        .label("Library")
+        .selected(active)
+        .on_select(|s: &mut State, i, _| {
+            let t = TABS[i].1;
+            if t == Tab::Gallery {
+                s.filter.clear();
+                s.clear_stat();
+                s.page = 0;
+            }
+            s.goto(t)
+        });
+    let tools = 3. * p.icon_size() + 16.;
+    let right = tools + insets.trailing;
+    let left = right.min((w - right - 352.).max(insets.leading));
+    let available = w - left - right - 32.;
+    let pad = ((available - 252.) / 10.).clamp(6., if w < 840. { 11. } else { 17. });
+    let scale = p.k.text_scale().min((available - 10. * pad) / 252.);
+    for (name, t, width) in TABS {
+        let on = t == s.tab;
+        let width = (width * scale).ceil();
+        let trigger = col()
+            .key(name)
+            .w(width + 2. * pad)
+            .h(TITLEBAR_HEIGHT - 1.)
+            .center()
+            .focus_ring(2., -3., p.k.c.border_focus)
+            .hover(p.soft)
+            .child(el().h(2.))
+            .child(el().grow(1.).center().child(p.label(
+                name,
+                14. * scale / p.k.text_scale(),
+                if on { 600. } else { 400. },
+                if on { p.accent } else { p.muted },
+            )))
+            .child(
+                el().h(2.)
+                    .w(width)
+                    .fill(if on { p.accent } else { Color::TRANSPARENT }),
+            );
+        tabs = tabs.tab(
+            TabItem::new(name, name)
+                .trigger(trigger)
+                .controls("content"),
+        );
+    }
+    row()
+        .h(TITLEBAR_HEIGHT - 1.)
         .w_full()
         .window_drag()
         .center_y()
-        .px(17.)
-        .child(el().w(126.))
-        .child(gap());
-    // Reserve room for the active weight so selecting a tab never shifts its neighbours.
-    for (name, t, width) in [
-        ("Collections", Tab::Collections, 94.),
-        ("Gallery", Tab::Gallery, 68.),
-        ("Files", Tab::Files, 52.),
-        ("Activity", Tab::Activity, 72.),
-        ("Stats", Tab::Stats, 52.),
-    ] {
-        let selected = t == s.tab;
-        bar = bar.child(
-            col()
-                .px(9.)
-                .center()
-                .gap(11.)
-                .child(el().h(2.))
-                .child(
-                    press(p, name, name, move |s, _| {
-                        if t == Tab::Gallery {
-                            s.filter.clear();
-                            s.clear_stat();
-                            s.page = 0;
-                        }
-                        s.goto(t)
-                    })
-                    .size(width, 34.)
-                    .center()
-                    .child(label(
-                        name,
-                        14.,
-                        if selected { 550. } else { 400. },
-                        if selected { p.fg } else { p.muted },
-                    )),
-                )
-                .child(
-                    el().h(2.)
-                        .w(match t {
-                            Tab::Files => 30.,
-                            Tab::Stats => 34.,
-                            Tab::Collections => 74.,
-                            _ => 49.,
-                        })
-                        .fill(if selected { p.fg } else { p.bg }),
-                ),
+        .px(16.)
+        .child(el().w(left))
+        .child(gap())
+        .child(tabs.build_tablist())
+        .child(gap())
+        .child(
+            row()
+                .w(right)
+                .center_y()
+                .gap(8.)
+                .child(glyph(
+                    s,
+                    p,
+                    "search",
+                    "search",
+                    "Search library",
+                    open(Panel::Search),
+                ))
+                .child(glyph(
+                    s,
+                    p,
+                    "plus",
+                    "add-account",
+                    "Add account",
+                    open(Panel::Account),
+                ))
+                .child(glyph(
+                    s,
+                    p,
+                    "settings",
+                    "settings",
+                    "Settings and nodes",
+                    open(Panel::Settings),
+                )),
         )
-    }
-    bar.child(gap()).child(
-        row()
-            .w(126.)
-            .center_y()
-            .gap(6.)
-            .child(gap())
-            .child(glyph(
-                s,
-                p,
-                "search",
-                "search",
-                "Search library",
-                open(Panel::Search),
-            ))
-            .child(glyph(
-                s,
-                p,
-                "plus",
-                "add-account",
-                "Add account",
-                open(Panel::Account),
-            ))
-            .child(glyph(
-                s,
-                p,
-                "ellipsis",
-                "settings",
-                "Settings and nodes",
-                open(Panel::Settings),
-            )),
-    )
+}
+fn notice_height(p: Style) -> f32 {
+    p.k.text_size(13.).max(13.) * 2. + 22.
 }
 fn footer(s: &State, p: Style, summary: String) -> El {
     let active = s.node.is_some() || (s.headless && !s.snap.pins.is_empty());
+    let (status, indicator) = if !active {
+        if s.notice.is_empty() {
+            ("Starting node…", p.muted)
+        } else {
+            ("Offline", p.danger)
+        }
+    } else if s.snap.nodes.iter().any(|v| v.contains("offline")) {
+        ("Sync pending", p.warning)
+    } else {
+        ("Online", p.success)
+    };
     row()
         .w_full()
-        .h(STATUS_HEIGHT)
+        .h(p.status_height() - 1.)
         .center_y()
         .px(17.)
         .gap(8.)
@@ -282,56 +522,43 @@ fn footer(s: &State, p: Style, summary: String) -> El {
             press(p, "node", "Node status", open(Panel::Settings))
                 .px(6.)
                 .h(30.)
-                .child(
-                    el().size(7., 7.)
-                        .radius(4.)
-                        .fill(if active { p.green } else { p.muted }),
-                )
-                .child(label(
-                    if !active {
-                        if s.notice.is_empty() {
-                            "Starting node…"
-                        } else {
-                            "Offline"
-                        }
-                    } else if s.snap.nodes.iter().any(|v| v.contains("offline")) {
-                        "Sync pending"
-                    } else {
-                        "Online"
-                    },
-                    12.,
-                    450.,
-                    p.muted,
-                )),
+                .child(el().size(7., 7.).radius(4.).fill(indicator))
+                .child(p.label(status, 12., 400., p.muted)),
         )
-        .child(if s.query.text.is_empty() {
-            el()
-        } else {
-            btn(
-                p,
-                "clear-filter",
-                &format!("{}  ×", short(&s.query.text)),
-                |s, _| {
-                    s.query.clear();
-                    s.page = 0;
-                    s.collection_page = 0;
-                    s.stats_page = 0;
-                    s.file_page = 0;
-                    s.jobs_page = 0;
-                    s.load_thumbs()
-                },
-            )
-        })
-        .child(gap())
+        .child(if s.importing { el() } else { gap() })
         .child(if s.importing {
             row()
                 .center_y()
                 .gap(8.)
-                .child(label(&s.progress, 12., 450., p.fg).truncate())
-                .child(btn(p, "stop", "Stop", |s, _| s.cancel_scan()))
+                .grow(1.)
+                .min_w(0.)
+                .child(
+                    p.label(&s.progress, 12., 500., p.fg)
+                        .align(Align::End)
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate()
+                        .help(s.progress.clone()),
+                )
+                .child(small(p, "stop", "Stop", |s, _| s.cancel_scan()))
+        } else if s.copied.is_some() && s.panel == Panel::None {
+            copied(p)
         } else {
-            label(summary, 12., 400., p.muted).truncate()
+            p.label(summary, 12., 400., p.muted)
+                .truncate()
+                .min_w(0.)
+                .shrink()
         })
+}
+fn copied(p: Style) -> El {
+    p.label("Copied to clipboard", 13., 500., p.success)
+        .key("copied")
+        .role("status")
+        .live_region(LiveRegion::Polite)
+}
+fn clear_search(s: &mut State, _: &mut Tx) {
+    s.query.clear();
+    s.reset_results();
 }
 fn empty(s: &State, p: Style, title: &str, body: &str) -> El {
     col()
@@ -340,8 +567,8 @@ fn empty(s: &State, p: Style, title: &str, body: &str) -> El {
         .center()
         .gap(13.)
         .child(icon(s, "box", 34., p.muted))
-        .child(label(title, 22., 550., p.fg))
-        .child(label(body, 14., 400., p.muted))
+        .child(p.label(title, 22., 600., p.fg))
+        .child(p.label(body, 14., 400., p.muted))
         .child(el().h(5.))
         .child(primary(p, "start-pin", "Pin", open(Panel::Pin)))
 }
@@ -351,7 +578,10 @@ fn thumb(s: &State, p: Style, k: &str, size: f32, fill: bool) -> El {
         .center()
         .radius(3.)
         .fill(p.soft)
-        .border(1., p.fg.alpha(0.10));
+        .border(
+            1.,
+            if p.k.dark { Color::WHITE } else { Color::BLACK }.alpha(0.10),
+        );
     if let Some(thumb) = s.images.get(k) {
         let img = &thumb.image;
         if let Some(grid) = thumb.grid {
@@ -390,20 +620,40 @@ fn paginated(
     if len <= limit {
         return list;
     }
-    let key = list.key_ref().expect("Paginated lists need a scroll key");
-    let button = |action: &str, title: &str, target| {
+    let key = list
+        .key_ref()
+        .expect("Paginated lists need a scroll key")
+        .to_owned();
+    list.child(pager(p, &key, page, len, limit, set_page))
+}
+fn pager(
+    p: Style,
+    key: &str,
+    page: usize,
+    len: usize,
+    limit: usize,
+    set_page: fn(&mut State, usize),
+) -> El {
+    let button = |direction: &str, title: &str, target| {
         let scroll_key = key.to_owned();
-        btn(p, &format!("{key}-{action}"), title, move |s, tx| {
-            set_page(s, target);
-            tx.scroll_to_instant(&scroll_key, 0., 0.);
-            s.load_thumbs();
-        })
+        action(
+            p,
+            &format!("{key}-{direction}"),
+            title,
+            B::Ghost,
+            Size::Regular,
+            move |s, tx| {
+                set_page(s, target);
+                tx.scroll_to_instant(&scroll_key, 0., 0.);
+                s.load_thumbs();
+            },
+        )
     };
-    let mut r = row().center().w_full().gap(12.).h(44.);
+    let mut r = row().center().w_full().gap(12.).min_h(44.);
     if page > 0 {
         r = r.child(button("previous", "Previous", page - 1))
     }
-    r = r.child(label(
+    r = r.child(p.label(
         format!("{} / {}", page + 1, len.div_ceil(limit)),
         13.,
         400.,
@@ -412,148 +662,12 @@ fn paginated(
     if (page + 1) * limit < len {
         r = r.child(button("next", "Next", page + 1))
     }
-    list.child(r)
+    r
 }
-fn files(s: &State, p: Style, width: f32) -> (El, String) {
-    let mut files = if let Some((_, list)) = s.folders.last() {
-        list.iter().map(|f| (f.clone(), false)).collect()
-    } else {
-        s.snap.visible(&s.lib)
-    };
-    files.sort_by_cached_key(|(f, _)| (!f.dir, f.name.to_lowercase()));
-    let term = s.query.text.to_lowercase();
-    files.retain(|(f, _)| {
-        f.name.to_lowercase().contains(&term) || f.cid.to_lowercase().contains(&term)
-    });
-    if s.reverse {
-        files.reverse()
-    }
-    let total = files.len();
-    let noun = if total == 1 { "item" } else { "items" };
-    let summary = format!("{total} {noun}    ·    {} stored", bytes(s.snap.bytes));
-    if total == 0 && s.folders.is_empty() && term.is_empty() {
-        return (
-            empty(
-                s,
-                p,
-                "Your pinned files",
-                "IPFS files from your collections appear here.",
-            ),
-            summary,
-        );
-    }
-    let mut body = col()
-        .grow(1.)
-        .min_h(0.)
-        .w_full()
-        .px((width * 0.076).clamp(22., 132.))
-        .gap(4.)
-        .child(el().h(20.));
-    if let Some((folder, _)) = s.folders.last() {
-        body = body.child(
-            press(p, "up", "Parent folder", |s, _| {
-                s.folders.pop();
-                s.file_page = 0
-            })
-            .h(32.)
-            .child(icon(s, "chevron-left", 14., p.muted))
-            .child(label(&folder.name, 13., 500., p.fg)),
-        )
-    }
-    body = body.child(
-        row()
-            .h(46.)
-            .center_y()
-            .w_full()
-            .child(
-                press(p, "sort-files", "Reverse order", |s, _| {
-                    s.reverse = !s.reverse;
-                    s.load_thumbs()
-                })
-                .h(32.)
-                .child(label("Name", 13., 500., p.muted))
-                .child(icon(s, "chevron-down", 14., p.muted)),
-            )
-            .child(gap())
-            .child(label("Content ID", 13., 500., p.muted).w(185.))
-            .child(label("Size", 13., 500., p.muted).w(112.))
-            .child(label("Added", 13., 500., p.muted).w(82.))
-            .child(glyph(
-                s,
-                p,
-                "plus",
-                "pin",
-                "Pin a file or contract",
-                open(Panel::Pin),
-            )),
-    );
-    let mut entries = HashMap::new();
-    for e in &s.lib.items {
-        for path in &e.work.paths {
-            if let Some(f) = s.snap.files.get(path) {
-                entries.insert(&f.cid, e);
-            }
-        }
-    }
-    let page = s.file_page.min(total.saturating_sub(1) / 100);
-    let mut list = scroll("files-list");
-    for (i, (f, _)) in files.into_iter().skip(page * 100).take(100).enumerate() {
-        let entry = entries.get(&f.cid);
-        let img = if f.dir {
-            el().size(34., 34.)
-                .center()
-                .child(icon(s, "folder", 23., p.muted))
-        } else if f.json() || f.html() {
-            el().size(34., 34.).center().child(icon(
-                s,
-                if f.json() { "file-text" } else { "play" },
-                20.,
-                p.muted,
-            ))
-        } else if let Some(e) = entry
-            && s.images.contains_key(&e.work.image)
-        {
-            thumb(s, p, &e.work.image, 34., true)
-        } else {
-            el().size(34., 34.)
-                .center()
-                .child(icon(s, "file", 21., p.muted))
-        };
-        let when = entry
-            .map(|e| date(e.when))
-            .unwrap_or_else(|| "Local".into());
-        let target = f.clone();
-        let name = if f.name == f.cid {
-            short(&f.name)
-        } else {
-            f.name.clone()
-        };
-        let mut r = press(p, format!("file-{i}"), &name, move |s, _| {
-            s.open_file(target.clone())
-        })
-        .w_full()
-        .h(65.)
-        .gap(0.)
-        .child(img)
-        .child(el().w(16.))
-        .child(label(name, 14., 500., p.fg).truncate().grow(1.).min_w(0.));
-        if entry.is_some_and(|e| !s.snap.ready(&e.work)) {
-            r = r.child(icon(s, "refresh-cw", 13., p.muted))
-        }
-        list = list.child(rule(p)).child(
-            r.child(el().w(12.))
-                .child(label(short(&f.cid), 13., 400., p.muted).w(185.))
-                .child(label(bytes(f.size), 14., 400., p.muted).w(112.))
-                .child(label(when, 13., 400., p.muted).w(116.)),
-        );
-    }
-    if total == 0 {
-        list = list.child(label("No matching files", 14., 400., p.muted))
-    }
-    (
-        body.child(paginated(list, p, page, total, 100, |s, i| s.file_page = i)),
-        summary,
-    )
+fn pane_pad(width: f32) -> f32 {
+    (24. + (width - 720.) * 0.14)
+        .clamp(24., 96.)
+        .max((width - 1280.) / 2.)
 }
 fn broken(w: &Work) -> bool {
     w.token.is_some() && w.media().is_empty() && Stat::classify(w) == Stat::Broken
@@ -565,14 +679,16 @@ fn retry_all(s: &State, p: Style, count: usize) -> El {
     } else {
         "Retry all broken"
     };
-    btn(p, "retry-broken", &format!("{action} ({count})"), |s, _| {
-        s.retry_broken(RetryScope::Visible)
-    })
-    .fill(p.soft)
-    .hover(p.line)
+    Button::new(format!("{action} ({count})"))
+        .leading(icon(s, "refresh-cw", 15., p.fg))
+        .disabled(s.scan.is_some())
+        .on_press(|s: &mut State, _: &mut Tx| s.retry_broken(RetryScope::Visible))
+        .build(p.k)
+        .press_on_return()
+        .key("retry-broken")
 }
 
-fn gallery(s: &State, p: Style, width: f32) -> (El, String) {
+fn gallery(s: &State, p: Style, width: f32, layer: &mut Vec<El>) -> (El, String) {
     let works = s.gallery();
     let total = works.len();
     let summary = if total == 1 {
@@ -580,116 +696,129 @@ fn gallery(s: &State, p: Style, width: f32) -> (El, String) {
     } else {
         format!("{total} artworks")
     };
-    let (pad, n, size) = collections::dimensions(width);
+    let (pad, n, size) = collections::dimensions(p, width);
     let page = s.page.min(total.saturating_sub(1) / 60);
-    let mut body = col()
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .px(pad)
-        .child(el().h(14.))
-        .child(
-            row()
-                .h(48.)
-                .w_full()
-                .center_y()
-                .child(if let Some(stat) = s.stat {
-                    let title = if s.filter.is_empty() {
-                        stat.title().to_string()
-                    } else {
-                        format!("{}  ·  {}", stat.title(), s.lib.name(&s.filter))
-                    };
-                    row()
-                        .center_y()
-                        .grow(1.)
-                        .min_w(0.)
-                        .gap(8.)
-                        .child(
-                            press(p, "to-stats", "Back to Stats", |s, _| s.goto(Tab::Stats))
-                                .h(34.)
-                                .child(icon(s, "chevron-left", 15., p.muted))
-                                .child(label("Stats", 14., 450., p.muted)),
-                        )
-                        .child(label(title, 15., 550., p.fg).truncate().min_w(0.).shrink())
-                        .child(btn(p, "clear-stat", "Clear", |s, _| {
-                            s.clear_stat();
-                            s.page = 0;
-                            s.load_thumbs();
-                        }))
-                } else if s.filter.is_empty() {
-                    collections::accounts(s, p)
-                } else {
-                    row()
-                        .center_y()
-                        .grow(1.)
-                        .min_w(0.)
-                        .gap(6.)
-                        .child(
-                            press(p, "to-collections", "Back to collections", |s, _| {
-                                s.goto(Tab::Collections)
-                            })
-                            .h(34.)
-                            .child(icon(s, "chevron-left", 15., p.muted))
-                            .child(label(
-                                "Collections",
-                                14.,
-                                450.,
-                                p.muted,
-                            )),
-                        )
-                        .child(
-                            label(s.lib.name(&s.filter), 15., 550., p.fg)
-                                .truncate()
-                                .min_w(0.)
-                                .shrink(),
-                        )
-                        .child(glyph(
-                            s,
-                            p,
-                            "ellipsis",
-                            "options",
-                            "Collection options",
-                            |s, tx| {
-                                s.action_contract = s.filter.clone();
-                                s.show(Panel::Collection, tx)
-                            },
-                        ))
+    let leading = if let Some(stat) = s.stat {
+        let title = if s.filter.is_empty() {
+            stat.title().to_string()
+        } else {
+            format!("{}  ·  {}", stat.title(), s.lib.name(&s.filter))
+        };
+        row()
+            .center_y()
+            .grow(1.)
+            .min_w(0.)
+            .gap(8.)
+            .child(
+                press(p, "to-stats", "Back to Stats", |s, _| s.goto(Tab::Stats))
+                    .h(34.)
+                    .child(icon(s, "chevron-left", 15., p.muted))
+                    .child(p.label("Stats", 14., 400., p.muted)),
+            )
+            .child(
+                p.label(&title, 15., 600., p.fg)
+                    .key("category-title")
+                    .help(title)
+                    .truncate()
+                    .min_w(0.)
+                    .shrink(),
+            )
+            .child(glyph(
+                s,
+                p,
+                "x",
+                "clear-stat",
+                "Clear category filter",
+                |s, _| {
+                    s.clear_stat();
+                    s.page = 0;
+                    s.load_thumbs();
+                },
+            ))
+    } else if s.filter.is_empty() {
+        collections::accounts(s, p)
+    } else {
+        row()
+            .center_y()
+            .grow(1.)
+            .min_w(0.)
+            .gap(6.)
+            .child(
+                press(p, "to-collections", "Back to collections", |s, _| {
+                    s.goto(Tab::Collections)
                 })
-                .child(if s.stat.is_some() { el().w(8.) } else { gap() })
-                .child(
-                    if s.stat == Some(Stat::Broken) && total > 0 && s.scan.is_none() {
-                        retry_all(s, p, total)
-                    } else {
-                        el().key("no-bulk-retry")
-                    },
-                )
-                .child(el().w(10.))
-                .child(
-                    press(p, "gallery-sort", "Change sort order", |s, _| {
-                        s.reverse = !s.reverse;
-                        s.load_thumbs()
-                    })
-                    .h(32.)
-                    .child(label(
-                        if s.reverse {
-                            "Oldest first"
-                        } else {
-                            "Recently added"
-                        },
-                        14.,
-                        400.,
-                        p.muted,
-                    ))
-                    .child(icon(s, "chevron-down", 14., p.muted)),
-                ),
-        )
-        .child(el().h(10.));
-    if let Some(reason) = &s.broken_reason {
-        body = body
-            .child(label(reason, 14., 450., p.muted).wrap().w_full())
-            .child(el().h(16.));
+                .h(34.)
+                .child(icon(s, "chevron-left", 15., p.muted))
+                .child(p.label("Collections", 14., 400., p.muted)),
+            )
+            .child(
+                p.label(s.lib.name(&s.filter), 15., 600., p.fg)
+                    .truncate()
+                    .min_w(0.)
+                    .shrink(),
+            )
+            .child(glyph(
+                s,
+                p,
+                "ellipsis",
+                "options",
+                "Collection options",
+                |s, tx| {
+                    s.action_contract = s.filter.clone();
+                    s.show(Panel::Collection, tx)
+                },
+            ))
+    };
+    let sort = rune_kit_core::Select::new("gallery-sort", &["Recently added", "Oldest first"])
+        .label("Artwork order")
+        .appearance(rune_kit_core::SelectAppearance::Field)
+        .control_size(Size::Regular)
+        .width(p.k.text_size(142.) + 22.)
+        .open_state(&s.sort_menu, |s: &mut State| &mut s.sort_menu)
+        .current(Some(if s.reverse {
+            "Oldest first"
+        } else {
+            "Recently added"
+        }))
+        .on_choose(|s: &mut State, order, tx| {
+            s.reverse = order == "Oldest first";
+            s.page = 0;
+            tx.scroll_to_instant("gallery-grid", 0., 0.);
+            s.load_thumbs()
+        })
+        .build(p.k, layer);
+    let has_retry = s.stat == Some(Stat::Broken) && total > 0;
+    let mut bar = row().w_full().gap(10.).center_y();
+    let mut body = col().w_full().grow(1.).min_h(0.).px(pad);
+    let room = width - 2. * pad;
+    let split = room
+        < p.k.text_size(if has_retry {
+            536.
+        } else if !s.filter.is_empty() || s.stat.is_some() {
+            426.
+        } else {
+            330.
+        });
+    if split {
+        body = body.child(row().w_full().pt(12.).center_y().child(leading));
+        if has_retry {
+            bar = bar.child(retry_all(s, p, total));
+        }
+        bar = bar.child(gap());
+    } else {
+        bar = bar.child(leading.key("gallery-scope"));
+        if s.stat.is_none() && s.filter.is_empty() {
+            bar = bar.child(gap().key("sort-gap"));
+        }
+        if has_retry {
+            bar = bar.child(retry_all(s, p, total));
+        }
     }
-    let mut grid = scroll("gallery-grid").gap(27.);
+    body = body.child(bar.min_h(72.).py(if split { 8. } else { 12. }).child(sort));
+    let mut grid = scroll("gallery-grid").gap(24.);
+    if let Some(reason) = &s.broken_reason {
+        grid = grid.child(p.label(reason, 14., 500., p.muted).wrap_anywhere().w_full());
+    }
     for chunk in works
         .iter()
         .skip(60 * page)
@@ -700,30 +829,39 @@ fn gallery(s: &State, p: Style, width: f32) -> (El, String) {
         let mut line = row()
             .key(format!("gallery-row-{}", chunk[0].0))
             .w_full()
-            .gap(30.);
+            .gap(24.);
         for &&(i, e) in chunk {
             let w = &e.work;
             let title = gallery_title(w);
             let failed = broken(w);
-            let mut card = col().key(format!("card-{i}")).w(size).gap(11.).child(
+            let mut card = col().key(format!("card-{i}")).w(size).gap(8.).child(
                 col()
                     .key(format!("art-{i}"))
                     .w(size)
-                    .gap(11.)
+                    .gap(8.)
                     .role("button")
                     .label(&title)
                     .focusable(true)
+                    .focus_ring(2., 2., p.k.c.border_focus)
                     .on_press(move |s: &mut State| s.open_art(i))
+                    .press_on_return()
                     .child(if failed {
                         col()
-                            .size(size, size)
+                            .w(size)
+                            .min_h(size)
+                            .py(16.)
                             .center()
-                            .gap(9.)
+                            .gap(8.)
                             .radius(4.)
                             .fill(p.soft)
-                            .hover(p.line)
-                            .child(label("Broken", 14., 550., p.red))
-                            .child(label(w.issue_text(), 13., 400., p.fg).wrap().w(size - 36.))
+                            .hover(p.k.c.hover)
+                            .child(p.label("Broken", 14., 600., p.danger))
+                            .child(
+                                p.label(w.issue_text(), 13., 400., p.fg)
+                                    .align(Align::Center)
+                                    .wrap_anywhere()
+                                    .w(size - 36.),
+                            )
                     } else {
                         thumb(s, p, w.preview(), size, true)
                     })
@@ -732,8 +870,13 @@ fn gallery(s: &State, p: Style, width: f32) -> (El, String) {
                             .w_full()
                             .center_y()
                             .gap(6.)
-                            .child(label(title, 14., 500., p.fg).grow(1.).min_w(0.).truncate())
-                            .child(label(
+                            .child(
+                                p.label(title, 14., 500., p.fg)
+                                    .grow(1.)
+                                    .min_w(0.)
+                                    .truncate(),
+                            )
+                            .child(p.label(
                                 if failed {
                                     ""
                                 } else if w.media().is_empty() && s.importing {
@@ -747,16 +890,17 @@ fn gallery(s: &State, p: Style, width: f32) -> (El, String) {
                             )),
                     ),
             );
-            if failed && s.scan.is_none() {
+            if failed {
                 card = card.child(
-                    btn(
-                        p,
-                        &format!("retry-work-{i}"),
-                        "Retry metadata",
-                        move |s, _| s.retry_broken(RetryScope::Work(i)),
-                    )
-                    .fill(p.soft)
-                    .hover(p.line),
+                    row().child(
+                        small(
+                            p,
+                            &format!("retry-work-{i}"),
+                            "Retry metadata",
+                            move |s, _| s.retry_broken(RetryScope::Work(i)),
+                        )
+                        .disabled(s.scan.is_some()),
+                    ),
                 );
             }
             line = line.child(card);
@@ -770,8 +914,10 @@ fn gallery(s: &State, p: Style, width: f32) -> (El, String) {
                 .grow(1.)
                 .center()
                 .gap(15.)
-                .child(label(
-                    if s.broken_reason.is_some() {
+                .child(p.label(
+                    if !s.query.text.is_empty() {
+                        "No matching artworks"
+                    } else if s.broken_reason.is_some() {
                         "No works left in this group"
                     } else if s.stat.is_some() {
                         "No matching artworks"
@@ -779,18 +925,22 @@ fn gallery(s: &State, p: Style, width: f32) -> (El, String) {
                         "No artwork here yet"
                     },
                     20.,
-                    540.,
+                    600.,
                     p.fg,
                 ))
                 .child(if s.stat.is_some() {
-                    btn(p, "empty-stats", "Back to Stats", |s, _| s.goto(Tab::Stats))
+                    back_link(s, p, "empty-stats", "Back to Stats", |s, _| {
+                        s.goto(Tab::Stats)
+                    })
                 } else if s.query.text.is_empty() {
                     primary(p, "get-art", "Add account", open(Panel::Account))
                 } else {
-                    btn(p, "clear", "Clear search", |s, _| {
-                        s.query.clear();
-                        s.load_thumbs()
-                    })
+                    p.label(
+                        "Try a different title, collection or token ID.",
+                        14.,
+                        400.,
+                        p.muted,
+                    )
                 }),
         )
     } else {
@@ -805,19 +955,32 @@ fn gallery_title(w: &Work) -> String {
         w.title.clone()
     }
 }
-fn media(s: &State, p: Style, w: &Work, z: f32) -> El {
-    if let Some(v) = &s.player.viewer
-        && (s.panel == Panel::None || s.pop_idx.is_some())
-    {
-        return v.element(z, z);
+fn media(s: &State, p: Style, w: &Work, width: f32, height: f32) -> El {
+    if let Some(v) = &s.player.viewer {
+        return v.element(width, height);
     }
-    if let Some(img) = s.images.get(w.preview()) {
+    media_preview(s, p, w, width, height)
+}
+
+fn media_preview(s: &State, p: Style, w: &Work, width: f32, height: f32) -> El {
+    if let Some(img) = s.images.get(if s.still {
+        w.image.as_str()
+    } else {
+        w.preview()
+    }) {
+        if let Some(grid) = img.grid {
+            let [a, b] = crate::thumbnail::pixel_fit(grid, width, height);
+            return el().size(width, height).center().child(
+                el().size(a, b)
+                    .pixels_fit(img.image.pixels(), SurfaceFit::Fit),
+            );
+        }
         return el()
-            .size(z, z)
+            .size(width, height)
             .pixels_fit(img.image.pixels(), SurfaceFit::Fit);
     }
-    el().size(z, z).center().fill(p.soft).child(
-        label(
+    el().size(width, height).center().fill(p.soft).child(
+        p.label(
             if broken(w) {
                 w.issue_text()
             } else if s.player.error.is_empty() {
@@ -830,407 +993,127 @@ fn media(s: &State, p: Style, w: &Work, z: f32) -> El {
             p.muted,
         )
         .wrap()
-        .w(z * 0.75),
+        .w(width * 0.75),
     )
 }
 pub fn detached(s: &State, cx: &mut Cx<State>) -> El {
-    let (a, b) = cx.window_size();
-    let p = style(s, cx);
-    let mut view = el().instant_changes().w_full().h_full().fill(p.bg).center();
-    if let Some(e) = s.pop_idx.and_then(|i| s.lib.items.get(i)) {
-        view = view.child(media(s, p, &e.work, a.min(b)))
-    }
-    view
-}
-fn art(s: &State, p: Style, i: usize, width: f32, height: f32) -> (El, String) {
-    let e = &s.lib.items[i];
-    let w = &e.work;
-    let z = (width - 406.).min(height - 230.).clamp(270., 920.);
-    let pad = ((width - z - 360.) / 2.).max(20.);
-    let mut base = col()
-        .grow(1.)
-        .min_h(0.)
+    let (width, height) = cx.window_size();
+    let k = kit(s, cx);
+    let p = Style::new(&k);
+    let insets = cx.chrome_insets();
+    let full = cx.is_full_screen();
+    let mut view = col()
+        .instant_changes()
         .w_full()
-        .px(pad)
-        .child(el().h(12.))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .child(
-                    press(p, "back", "Back to gallery", |s, _| s.goto(Tab::Gallery))
-                        .h(36.)
-                        .gap(3.)
-                        .child(icon(s, "chevron-left", 13., p.muted))
-                        .child(label("Back", 12., 400., p.muted)),
-                )
-                .child(gap())
-                .child(glyph(
-                    s,
-                    p,
-                    "chevron-left",
-                    "previous-art",
-                    "Previous artwork",
-                    |s, _| s.step(false),
-                ))
-                .child(glyph(
-                    s,
-                    p,
-                    "chevron-right",
-                    "next-art",
-                    "Next artwork",
-                    |s, _| s.step(true),
-                )),
-        )
-        .child(el().h(11.));
-    let mut info = scroll("art-info").gap(12.);
-    info = info.child(
-        row()
-            .w_full()
-            .center_y()
-            .child(
-                label(gallery_title(w), 24., 530., p.fg)
-                    .wrap()
-                    .grow(1.)
-                    .min_w(0.),
-            )
-            .child(glyph(
-                s,
-                p,
-                "picture-in-picture-2",
-                "pop",
-                "Detach",
-                |s, _| s.detach(),
-            ))
-            .child(glyph(
-                s,
-                p,
-                "maximize-2",
-                "fullscreen",
-                "Fullscreen",
-                |_, tx| tx.toggle_full_screen(),
-            )),
-    );
-    if broken(w) && s.scan.is_none() && s.gallery().iter().any(|&(index, _)| index == i) {
-        info = info.child(primary(
-            p,
-            "retry-current",
-            "Retry metadata",
-            move |s, _| s.retry_broken(RetryScope::Work(i)),
-        ));
-    }
-    let line = |name: &str, value: El| {
-        row()
-            .w_full()
-            .center_y()
-            .h(24.)
-            .child(label(name, 14., 400., p.muted).w(111.))
-            .child(value)
+        .h_full()
+        .pt(insets.top)
+        .fill(p.bg);
+    let Some(e) = s.pop_idx.and_then(|i| s.lib.items.get(i)) else {
+        return view;
     };
-    if let Some(t) = &w.token {
-        let url = t.url();
-        info = info
-            .child(label(format!("#{}", t.id), 15., 400., p.muted).truncate())
-            .child(el().h(24.))
-            .child(line(
-                "Collection",
-                label(&w.collection, 14., 450., p.fg)
-                    .grow(1.)
-                    .min_w(0.)
-                    .truncate(),
-            ))
-            .child(line("Network", label("Ethereum", 14., 400., p.fg)))
-            .child(line(
-                "Artwork",
-                label(
-                    if s.still {
-                        w.image_location()
-                    } else {
-                        w.location()
-                    },
-                    14.,
-                    400.,
-                    p.fg,
-                ),
-            ))
-            .child(line(
-                "Contract",
-                press(p, "evm", "Open token on EVM.NOW", move |s, _| {
-                    if let Err(e) = open::that(&url) {
-                        s.notice = e.to_string()
-                    }
-                })
-                .child(label(short(&t.contract), 14., 400., p.fg))
-                .child(icon(s, "arrow-up-right", 14., p.muted)),
-            ))
-            .child(line(
-                "Standard",
-                label(
-                    if t.multi { "ERC-1155" } else { "ERC-721" },
-                    14.,
-                    400.,
-                    p.fg,
-                ),
-            ));
-    } else if let Some(file) = s.snap.files.get(&w.image) {
-        let cid = file.cid.clone();
-        let format = if file.html() {
-            "HTML".to_owned()
-        } else {
-            file.image_type().unwrap_or("image").to_uppercase()
-        };
-        info = info
-            .child(label(
-                if file.html() {
-                    "Interactive HTML"
-                } else {
-                    "IPFS image"
-                },
-                15.,
-                400.,
-                p.muted,
-            ))
-            .child(el().h(24.))
-            .child(line(
-                "Content ID",
-                press(p, "copy-cid", "Copy CID", move |s, tx| {
-                    tx.copy(cid.clone());
-                    s.notice = "CID copied".into()
-                })
-                .child(label(short(&file.cid), 14., 400., p.fg))
-                .child(icon(s, "copy", 14., p.muted)),
-            ))
-            .child(line("Format", label(format, 14., 400., p.fg)))
-            .child(line("Added", label(date(e.when), 14., 400., p.fg)));
+    // Escape exits native full screen first. A second Escape returns to the main window.
+    if full {
+        view = view.on_escape(|_: &mut State, tx| tx.set_full_screen(false));
     }
-    if !w.image.is_empty() && !w.animation.is_empty() && w.animation != w.image {
-        info = info.child(btn(
+    let bar_height = (p.icon_size() + 12.).max(44.);
+    let bar = row()
+        .w_full()
+        .h(bar_height)
+        .pl(insets.leading + 12.)
+        .pr(insets.trailing + 12.)
+        .window_drag()
+        .center_y()
+        .gap(8.)
+        .child(glyph(
+            s,
             p,
-            "toggle-media",
-            if s.still {
-                "Play animation"
+            "chevron-left",
+            "reattach",
+            "Return artwork to main window",
+            |s, _| s.reattach(),
+        ))
+        .child(
+            p.label(&e.work.title, 14., 500., p.fg)
+                .align(Align::Center)
+                .truncate()
+                .grow(1.)
+                .min_w(0.),
+        )
+        .child(glyph(
+            s,
+            p,
+            if full { "minimize-2" } else { "maximize-2" },
+            "detached-fullscreen",
+            if full {
+                "Exit full screen"
             } else {
-                "View image"
+                "Enter full screen"
             },
-            move |s, _| {
-                s.still = !s.still;
-                s.play(i);
-            },
+            move |_, tx| tx.set_full_screen(!full),
         ));
-    }
-    if !w.spam.is_empty() {
-        info = info.child(
-            label(format!("Suspected spam · {}", w.spam), 13., 450., p.red)
-                .wrap()
-                .w_full(),
-        );
-    }
-    if !w.paths.is_empty() {
-        info = info
-            .child(line(
-                "IPFS size",
-                label(
-                    bytes(
-                        w.paths
-                            .iter()
-                            .filter_map(|path| s.snap.files.get(path))
-                            .map(|f| f.size)
-                            .sum(),
-                    ),
-                    14.,
-                    400.,
-                    p.fg,
-                ),
-            ))
-            .child(line(
-                "IPFS pins",
-                label(s.snap.status(e), 14., 400., p.fg)
-                    .truncate()
-                    .grow(1.)
-                    .min_w(0.),
-            ))
-            .child(el().h(5.));
-        info = info
-            .child(rule(p))
-            .child(label("IPFS files", 14., 550., p.fg));
-    }
-    for (j, path) in w.paths.iter().enumerate() {
-        if let Some(f) = s.snap.files.get(path) {
-            let file = f.clone();
-            let name = if f.dir {
-                short(&file.name)
-            } else if f.json() && j == 0 {
-                "Metadata".into()
-            } else if f.html() {
-                "Interactive HTML".into()
-            } else if file.name == file.cid {
-                if path == &w.animation {
-                    "Animation"
-                } else if path == &w.image {
-                    "Image"
-                } else {
-                    "Asset"
-                }
-                .into()
-            } else {
-                short(&file.name)
-            };
-            let icon_name = if f.dir {
-                "folder"
-            } else if f.json() {
-                "file-text"
-            } else if f.html() {
-                "play"
-            } else {
-                "file"
-            };
-            let path = path.clone();
-            info = info.child(
-                press(
-                    p,
-                    format!("asset-{j}"),
-                    format!("View {name}"),
-                    move |s, _| {
-                        if file.dir {
-                            s.goto(Tab::Files);
-                        }
-                        s.open_asset(file.clone(), path.clone())
-                    },
-                )
-                .w_full()
-                .h(32.)
-                .child(icon(s, icon_name, 15., p.muted))
-                .child(label(name, 13., 400., p.fg).truncate().grow(1.).min_w(0.))
-                .child(label(bytes(f.size), 12., 400., p.muted))
-                .child(icon(s, "chevron-right", 13., p.muted)),
-            )
-        }
-    }
-    if w.token.is_some()
-        && s.lib
-            .items
-            .iter()
-            .filter(|e| e.work.key() == w.key())
-            .take(2)
-            .count()
-            > 1
-    {
-        info = info
-            .child(rule(p))
-            .child(label("Version history", 14., 550., p.fg));
-        let key = w.key();
-        for (v, (j, entry)) in s
-            .lib
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.work.key() == key)
-            .enumerate()
-        {
-            info = info.child(
-                press(p, format!("version-{j}"), "Open version", move |s, _| {
-                    s.open_art(j)
-                })
-                .w_full()
-                .h(31.)
-                .child(label(format!("Version {}", v + 1), 14., 500., p.fg))
-                .child(gap())
-                .child(label(date(entry.when), 13., 400., p.muted))
-                .child(if i == j {
-                    icon(s, "check", 16., p.green)
-                } else {
-                    el()
-                }),
-            )
-        }
-    }
-    let html = s.snap.files.get(w.media()).is_some_and(File::html);
-    if w.token.is_some() || html {
-        info = info
-            .child(rule(p))
-            .child(line(
-                "Playback",
-                btn(
-                    p,
-                    "access",
-                    if s.player.network {
-                        "HTTPS allowed"
-                    } else {
-                        "Isolated"
-                    },
-                    open(Panel::Network),
-                ),
-            ))
-            .child(btn(
-                p,
-                "remove",
-                if w.token.is_some() {
-                    "Remove artwork version"
-                } else {
-                    "Unpin HTML"
-                },
-                move |s, _| s.confirm_remove(i),
-            ));
-    } else {
-        info = info
-            .child(rule(p))
-            .child(btn(p, "remove", "Unpin image", move |s, _| {
-                s.confirm_remove(i)
-            }));
-    }
-    if !broken(w) && !s.player.error.is_empty() {
-        info = info
-            .child(label(&s.player.error, 13., 400., p.red).wrap().w_full())
-            .child(btn(p, "reload", "Retry playback", move |s, _| s.play(i)))
-    }
-    base = base.child(
-        row()
-            .w_full()
-            .grow(1.)
-            .min_h(0.)
-            .gap(44.)
-            .child(media(s, p, w, z))
-            .child(col().w(316.).h_full().child(info)),
-    );
-    (base, w.collection.clone())
+    view.child(bar).child(media(
+        s,
+        p,
+        &e.work,
+        width,
+        (height - insets.top - bar_height).max(1.),
+    ))
 }
 fn activity(s: &State, p: Style, width: f32) -> (El, String) {
-    let mut list = scroll("jobs")
-        .px(width * 0.085)
-        .gap(10.)
-        .child(el().h(23.))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .child(label("Activity", 21., 550., p.fg))
-                .child(gap())
-                .child(btn(
-                    p,
-                    "refresh-sources",
-                    "Accounts & collections",
-                    open(Panel::Sources),
-                ))
-                .child(btn(p, "retry", "Retry now", |s, _| {
-                    s.notice.clear();
-                    s.retry()
-                })),
-        );
-    if (s.scan.is_some() && !s.importing) || s.review.source.is_some() {
-        list = list.child(btn(
+    let pad = pane_pad(width);
+    let mut list = scroll("jobs").pb(20.);
+    let mut heading = row()
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .child(p.label("Activity", 20., 600., p.fg))
+        .child(gap());
+    let controls = row()
+        .center_y()
+        .gap(8.)
+        .child(navigation(
+            s,
             p,
-            "review-import",
-            "Review import",
-            open(Panel::Review),
+            "refresh-sources",
+            "Accounts & collections",
+            open(Panel::Sources),
         ))
+        .child(
+            btn(p, "retry", "Retry now", |s, _| {
+                s.notice.clear();
+                s.retry()
+            })
+            .disabled(!s.snap.pending.is_empty()),
+        );
+    if p.k.text_size(580.) > width - 2. * pad {
+        list = list
+            .child(heading.py(12.))
+            .child(controls)
+            .child(el().h(12.));
+    } else {
+        heading = heading.h(72.).child(controls);
+        list = list.child(heading);
     }
-    if s.lib.items.iter().all(|e| e.work.paths.is_empty()) {
-        list = list.child(label(
-            "New pins and downloads will appear here.",
-            14.,
-            400.,
-            p.muted,
-        ))
+    if (s.scan.is_some() && !s.importing) || s.review.source.is_some() {
+        let (title, detail) = if s.scan.is_some() {
+            ("View scan progress", s.progress.as_str())
+        } else {
+            (
+                "Review import",
+                s.review
+                    .source
+                    .as_ref()
+                    .map_or("", |src| src.title.as_str()),
+            )
+        };
+        list = list.child(rule(p)).child(
+            option_row(p, "review-import", title, detail, open(Panel::Review)).child(icon(
+                s,
+                "chevron-right",
+                16.,
+                p.muted,
+            )),
+        );
     }
     let term = s.query.text.to_lowercase();
     let jobs: Vec<_> = s
@@ -1250,58 +1133,136 @@ fn activity(s: &State, p: Style, width: f32) -> (El, String) {
     let total = jobs.len();
     let done = jobs.iter().filter(|(_, e)| s.snap.ready(&e.work)).count();
     let page = s.jobs_page.min(total.saturating_sub(1) / 100);
+    if total == 0 {
+        let (title, details) = if term.is_empty() {
+            (
+                "No activity yet",
+                "Add an account or pin a file to see downloads and pin status here.",
+            )
+        } else {
+            (
+                "No matching activity",
+                "Try a different title, collection or token ID.",
+            )
+        };
+        list = list.child(
+            col()
+                .h(240.)
+                .w_full()
+                .center()
+                .gap(12.)
+                .child(icon(s, "activity", 32., p.muted))
+                .child(p.label(title, 18., 600., p.fg))
+                .child(
+                    p.label(details, 14., 400., p.muted)
+                        .wrap()
+                        .w_full()
+                        .align(Align::Center),
+                ),
+        );
+    }
     for (i, e) in jobs.into_iter().skip(page * 100).take(100) {
         let ready = s.snap.ready(&e.work);
-        let mut row = row()
-            .h(46.)
+        let status = s.snap.status(e);
+        let failure = !ready
+            && !e.paused
+            && e.work
+                .paths
+                .iter()
+                .any(|key| s.snap.errors.contains_key(key));
+        let title = &e.work.title;
+        let mut job = row()
+            .key(format!("job-{i}"))
+            .py(10.)
             .w_full()
             .center_y()
-            .gap(14.)
+            .gap(12.)
             .child(
-                label(&e.work.title, 14., 500., p.fg)
+                p.label(title, 14., 500., p.fg)
                     .grow(1.)
                     .min_w(0.)
-                    .truncate(),
+                    .truncate()
+                    .help(title.clone()),
             )
             .child(
-                label(s.snap.status(e), 13., 400., p.muted)
-                    .w(220.)
-                    .truncate(),
+                p.label(
+                    if failure { "Failed" } else { &status },
+                    13.,
+                    500.,
+                    if failure {
+                        p.danger
+                    } else if e.paused {
+                        p.warning
+                    } else if ready {
+                        p.success
+                    } else {
+                        p.muted
+                    },
+                )
+                .w(p.k.text_size(104.)),
             );
-        if !ready || e.paused {
-            row = row.child(glyph(
+        let pause = if e.paused { "Resume" } else { "Pause" };
+        let (remove_icon, remove) = if e.work.token.is_some() {
+            ("trash", "Remove artwork version")
+        } else if ready {
+            ("pin-off", "Unpin")
+        } else {
+            ("x", "Cancel pin request for")
+        };
+        job = job
+            .child(if !ready || e.paused {
+                glyph(
+                    s,
+                    p,
+                    if e.paused { "play" } else { "pause" },
+                    &format!("pause-{i}"),
+                    &format!("{pause} {title}"),
+                    move |s, _| {
+                        s.lib.items[i].paused = !s.lib.items[i].paused;
+                        s.save()
+                    },
+                )
+            } else {
+                el().w(p.icon_size())
+            })
+            .child(glyph(
                 s,
                 p,
-                if e.paused { "play" } else { "pause" },
-                &format!("pause-{i}"),
-                if e.paused { "Resume" } else { "Pause" },
-                move |s, _| {
-                    s.lib.items[i].paused = !s.lib.items[i].paused;
-                    s.save()
-                },
-            ))
+                remove_icon,
+                &format!("cancel-{i}"),
+                &format!("{remove} {title}…"),
+                move |s, _| s.confirm_remove(i),
+            ));
+        list = list.child(rule(p)).child(job);
+        if failure {
+            list = list.child(
+                p.label(status, 13., 400., p.danger)
+                    .wrap_anywhere()
+                    .w_full()
+                    .pb(12.)
+                    .selectable(true),
+            );
         }
-        list = list.child(rule(p)).child(row.child(glyph(
-            s,
-            p,
-            "x",
-            &format!("cancel-{i}"),
-            if ready { "Unpin" } else { "Cancel" },
-            move |s, _| s.confirm_remove(i),
-        )));
     }
     (
-        col()
-            .grow(1.)
-            .min_h(0.)
-            .w_full()
-            .child(paginated(list, p, page, total, 100, |s, i| s.jobs_page = i)),
+        col().grow(1.).min_h(0.).w_full().px(pad).child(paginated(
+            list,
+            p,
+            page,
+            total,
+            100,
+            |s, i| s.jobs_page = i,
+        )),
         format!("{done} of {total} pinned"),
     )
 }
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let p = style(s, cx);
+    let k = kit(s, cx);
+    let p = Style::new(&k);
     let (w, h) = cx.window_size();
+    let insets = cx.chrome_insets();
+    let h = h - insets.top;
+    let mut layer = Vec::new();
     let (screen, (body, summary)) = match s.tab {
         Tab::Collections => {
             let screen = if collections::is_welcome(s) {
@@ -1311,15 +1272,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             };
             (screen, collections::grid(s, p, w))
         }
-        Tab::Stats => ("stats", stats::view(s, p, w)),
-        Tab::Files => ("files", files(s, p, w)),
+        Tab::Stats => ("stats", stats::view(s, p, w, h)),
+        Tab::Files => ("files", files::view(s, p, w)),
         Tab::Gallery => {
             if let Some(i) = s.view_idx
                 && s.lib.items.get(i).is_some_and(|e| s.snap.is_art(&e.work))
             {
-                ("artwork", art(s, p, i, w, h))
+                ("artwork", viewer::art(s, p, i, w, h))
             } else {
-                ("gallery", gallery(s, p, w))
+                ("gallery", gallery(s, p, w, &mut layer))
             }
         }
         Tab::Activity => ("activity", activity(s, p, w)),
@@ -1332,6 +1293,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let content = col()
         .key("content")
+        .role("tabpanel")
+        .label(TABS.iter().find(|t| t.1 == s.tab).unwrap().0)
         .animated_changes()
         .frame_motion(Anim::INSTANT)
         .w_full()
@@ -1344,30 +1307,64 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(p.bg)
         .w_full()
         .h_full()
-        .child(header(s, p).key("toolbar").motion(Spring::NONE))
+        .pt(insets.top)
+        .child(header(s, p, w, insets).key("toolbar").motion(Spring::NONE))
         .child(rule(p));
     if !s.notice.is_empty() && s.panel == Panel::None {
         root = root.child(
             row()
                 .key("notice")
+                .h(notice_height(p))
+                .role("alert")
                 .w_full()
                 .px(22.)
                 .center_y()
                 .fill(p.soft)
                 .child(
-                    label(&s.notice, 13., 400., p.fg)
-                        .grow(1.)
+                    scroll("notice-text").w(0.).grow(1.).child(
+                        p.label(&s.notice, 13., 400., p.fg)
+                            .wrap_anywhere()
+                            .w_full()
+                            .selectable(true),
+                    ),
+                )
+                .child(glyph(s, p, "x", "dismiss", "Dismiss notice", |s, _| {
+                    s.notice.clear()
+                })),
+        )
+    }
+    if !s.query.text.is_empty() && s.view_idx.is_none() {
+        root = root.child(
+            row()
+                .key("filter-bar")
+                .w_full()
+                .px(pane_pad(w))
+                .pt(12.)
+                .gap(8.)
+                .center_y()
+                .child(icon(s, "search", 15., p.muted))
+                .child(
+                    p.label(&s.query.text, 14., 500., p.fg)
+                        .shrink()
                         .min_w(0.)
                         .truncate(),
                 )
-                .child(btn(p, "dismiss", "Dismiss", |s, _| s.notice.clear())),
-        )
+                .child(glyph(
+                    s,
+                    p,
+                    "x",
+                    "clear-filter",
+                    "Clear search",
+                    clear_search,
+                )),
+        );
     }
     root = root
         .child(content)
+        .child(rule(p))
         .child(footer(s, p, summary).key("status"));
     if s.panel != Panel::None {
-        root = root.child(dialogs::panel(s, p, w, h))
+        dialogs::panel(s, p, w, h, insets, &mut layer);
     }
-    root
+    root.children(layer)
 }

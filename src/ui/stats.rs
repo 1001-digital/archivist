@@ -27,7 +27,7 @@ fn drilldown(p: Style, stat: Stat, value: usize, group: Option<&Group<'_>>) -> E
     let (key, desc) = match group {
         Some(g) => (
             format!("stats-{contract}-{title}"),
-            format!("Show {value} {title} in {}", g.name),
+            format!("Show {value} {title} in {} · {}", g.name, short(&contract)),
         ),
         None => (format!("stats-{title}"), format!("Show {value} {title}")),
     };
@@ -90,19 +90,42 @@ fn summarize(s: &State) -> Summary<'_> {
 }
 
 fn reason_list(s: &State, p: Style, reasons: Vec<(&str, usize)>) -> El {
+    let broken = reasons.iter().map(|(_, n)| n).sum();
     let mut list = col()
         .key("broken-reasons")
         .w_full()
-        .child(rule(p))
-        .child(el().h(18.))
-        .child(label("Broken by reason", 16., 550., p.fg))
+        .child(
+            row()
+                .w_full()
+                .gap(12.)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(4.)
+                        .child(p.label("Broken by reason", 16., 600., p.fg).wrap().w_full())
+                        .child(
+                            p.label(
+                                "Based on saved metadata. Live links haven’t been checked.",
+                                13.,
+                                400.,
+                                p.muted,
+                            )
+                            .wrap()
+                            .w_full(),
+                        ),
+                )
+                .child(retry_all(s, p, broken)),
+        )
         .child(el().h(8.));
-    for (reason, count) in reasons {
+    for (reason, n) in reasons {
         let filter = reason.to_owned();
+        let target = filter.clone();
         let open = press(
             p,
             format!("reason-{reason}"),
-            format!("Show {} · {reason}", collections::count(count, "artwork")),
+            format!("Show {} · {reason}", count(n, "artwork")),
             move |s, _| {
                 s.page = 0;
                 s.stat = Some(Stat::Broken);
@@ -112,28 +135,24 @@ fn reason_list(s: &State, p: Style, reasons: Vec<(&str, usize)>) -> El {
         )
         .grow(1.)
         .min_w(0.)
-        .px(6.)
-        .py(11.)
-        .gap(12.)
-        .child(label(reason, 14., 400., p.fg).grow(1.).min_w(0.).wrap())
-        .child(label(count.to_string(), 14., 550., p.red))
+        .py(10.)
+        .gap(8.)
+        .child(
+            p.label(reason, 14., 400., p.fg)
+                .grow(1.)
+                .min_w(0.)
+                .wrap_anywhere(),
+        )
+        .child(p.label(n.to_string(), 14., 600., p.danger))
         .child(icon(s, "chevron-right", 14., p.muted));
-        let retry = if s.scan.is_none() {
-            let target = reason.to_owned();
-            press(
-                p,
-                format!("retry-reason-{reason}"),
-                format!("Retry {} · {reason}", collections::count(count, "artwork")),
-                move |s, _| {
-                    s.retry_broken(RetryScope::Reason(&target));
-                },
-            )
-            .fill(p.soft)
-            .hover(p.line)
-            .child(label("Retry", 14., 500., p.fg))
-        } else {
-            el().child(label("Retry", 14., 500., p.muted))
-        };
+        let retry = small(
+            p,
+            &format!("retry-reason-{reason}"),
+            "Retry",
+            move |s, _| s.retry_broken(RetryScope::Reason(&target)),
+        )
+        .label(format!("Retry {} · {reason}", count(n, "artwork")))
+        .disabled(s.scan.is_some());
         list = list.child(
             row()
                 .key(format!("reason-row-{reason}"))
@@ -141,39 +160,274 @@ fn reason_list(s: &State, p: Style, reasons: Vec<(&str, usize)>) -> El {
                 .center_y()
                 .gap(12.)
                 .child(open)
-                .child(retry.w(68.).h(34.).center()),
+                .child(retry),
         );
     }
-    list.child(el().h(14.)).child(rule(p)).child(el().h(12.))
+    list
 }
 
-pub(super) fn view(s: &State, p: Style, width: f32) -> (El, String) {
-    let Summary {
-        total,
-        groups,
-        reasons,
-    } = summarize(s);
-    let len = groups.len();
-    let n = total.get(Stat::All);
-    let summary = format!(
-        "{}    ·    {}",
-        count(len, "collection"),
-        count(n, "artwork")
-    );
-    let content = (width - 56.).min((width * 0.79).clamp(760., 1200.));
-    let mut list = scroll("stats-list").pt(18.).pb(24.).child(
-        row()
-            .w_full()
-            .h(42.)
-            .center_y()
-            .child(collections::accounts(s, p))
-            .child(gap())
-            .child(if total.get(Stat::Broken) > 0 && s.scan.is_none() {
-                retry_all(s, p, total.get(Stat::Broken))
+fn summary(s: &State, p: Style, wide: f32, dense: bool, data: &Summary) -> El {
+    let sep = if dense { 16. } else { 20. };
+    let n = data.total.get(Stat::All);
+    let per_row = if wide >= p.k.text_size(600.) { 4 } else { 2 };
+    let bw = (wide - 24. * (per_row - 1) as f32) / per_row as f32;
+    let mut metrics = col().w_full().radius(8.).fill(p.k.c.layer_01);
+    let mut bars = col().w_full().gap(12.);
+    let arrow = || icon(s, "chevron-right", 13., p.muted);
+    for chunk in [
+        Some(Stat::All),
+        None,
+        Some(Stat::Pending),
+        Some(Stat::Broken),
+    ]
+    .chunks(per_row)
+    {
+        let mut line = row().w_full().center_y();
+        for (i, &stat) in chunk.iter().enumerate() {
+            let (button, title, value) = if let Some(stat) = stat {
+                let value = data.total.get(stat);
+                (drilldown(p, stat, value, None), stat.title(), value)
             } else {
-                label("Stats", 18., 550., p.fg)
-            }),
-    );
+                (
+                    press(p, "stats-collections", "Show collections", |s, _| {
+                        s.collection_page = 0;
+                        s.goto(Tab::Collections)
+                    }),
+                    "Collections",
+                    data.groups.len(),
+                )
+            };
+            let ink = if stat == Some(Stat::Broken) && value != 0 {
+                p.danger
+            } else {
+                p.fg
+            };
+            if i > 0 {
+                line = line.child(el().w(1.).h(36.).fill(p.line));
+            }
+            line = line.child(
+                button
+                    .grow(1.)
+                    .w(0.)
+                    .min_w(0.)
+                    .px(if dense { 12. } else { 16. })
+                    .py(10.)
+                    .child(
+                        col()
+                            .w_full()
+                            .gap(2.)
+                            .child(
+                                row()
+                                    .center_y()
+                                    .gap(4.)
+                                    .child(p.label(title, 13., 500., p.muted))
+                                    .child(arrow()),
+                            )
+                            .child(p.label(
+                                value.to_string(),
+                                if dense { 22. } else { 26. },
+                                600.,
+                                ink,
+                            )),
+                    ),
+            );
+        }
+        metrics = metrics.child(line);
+    }
+    for chunk in Stat::SOURCES.chunks(per_row) {
+        let mut line = row().w_full().gap(24.);
+        for &stat in chunk {
+            let value = data.total.get(stat);
+            line = line.child(
+                drilldown(p, stat, value, None).w(bw).py(4.).child(
+                    col()
+                        .w_full()
+                        .gap(8.)
+                        .child(
+                            row()
+                                .w_full()
+                                .center_y()
+                                .child(p.label(stat.title(), 14., 400., p.fg))
+                                .child(el().w(4.))
+                                .child(arrow())
+                                .child(gap())
+                                .child(p.label(value.to_string(), 14., 500., p.fg)),
+                        )
+                        .child(
+                            el().w_full().h(4.).radius(2.).fill(p.line).child(
+                                el().w(bw * value as f32 / n as f32)
+                                    .h(4.)
+                                    .radius(2.)
+                                    .fill(p.accent),
+                            ),
+                        ),
+                ),
+            );
+        }
+        bars = bars.child(line)
+    }
+    col()
+        .w_full()
+        .child(metrics)
+        .child(el().h(sep))
+        .child(p.label("Primary media", 16., 600., p.fg))
+        .child(el().h(8.))
+        .child(bars)
+        .child(el().h(sep - 4.))
+}
+
+// Left/right traverse just the actionable cells. Up/down stay in a column and skip zeroes.
+fn vertical(cell: El, groups: &[Group], idx: usize, stat: Option<Stat>) -> El {
+    let key = |i: usize| {
+        let group = &groups[i];
+        if let Some(stat) = stat {
+            (group.counts.get(stat) != 0)
+                .then(|| format!("stats-{}-{}", group.contract, stat.title()))
+        } else {
+            Some(format!("stats-{}", group.contract))
+        }
+    };
+    let up = (0..idx).rev().find_map(key);
+    let down = (idx + 1..groups.len()).find_map(key);
+    cell.role("gridcell")
+        .on_key_preview(move |_: &mut State, e, tx| {
+            let to = match e.key {
+                Key::Up => &up,
+                Key::Down => &down,
+                _ => return false,
+            };
+            if let Some(k) = to {
+                tx.focus_and_reveal(k, true);
+            }
+            true
+        })
+}
+
+fn breakdown(p: Style, groups: &[Group], wide: f32) -> El {
+    let scale = p.k.text_scale();
+    let width = wide.max(640. * scale);
+    let cell = ((width - 164. * scale) / 7.).min(104. * scale).floor();
+    let heading = |name: &str| p.label(name, 13., 500., p.muted).role("columnheader");
+    let mut header = row()
+        .role("row")
+        .w_full()
+        .center_y()
+        .py(8.)
+        .px(8.)
+        .radius(5.)
+        .fill(p.k.c.layer_01)
+        .child(heading("Collection").grow(1.));
+    for stat in columns() {
+        header = header.child(
+            heading(if stat == Stat::All {
+                "Total"
+            } else {
+                stat.title()
+            })
+            .align(Align::End)
+            .w(cell),
+        );
+    }
+    let mut grid = col()
+        .key("stats-grid")
+        .role("grid")
+        .label("Artworks by collection")
+        .focus_group()
+        .focus_group_axis(FocusGroupAxis::Horizontal)
+        .focus_group_wrap(false)
+        .w(width)
+        .child(header);
+    for (i, g) in groups.iter().enumerate() {
+        let address = g.contract.to_owned();
+        let open = press(
+            p,
+            format!("stats-{address}"),
+            format!("Open {} · {}", g.name, short(g.contract)),
+            move |s, _| s.open_collection(&address),
+        )
+        .grow(1.)
+        .min_w(0.)
+        .py(5.)
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(1.)
+                .child(
+                    p.label(g.name, 14., 500., p.fg)
+                        .truncate()
+                        .help(g.name.to_owned()),
+                )
+                .child(
+                    text(short(g.contract))
+                        .font(TextStyle {
+                            size: p.k.text_size(12.),
+                            line_height: p.k.text_size(16.),
+                            ..p.k.ty.mono
+                        })
+                        .color(p.muted)
+                        .truncate()
+                        .help(g.contract.to_owned()),
+                ),
+        );
+        let mut line = row()
+            .key(format!("stats-row-{}", g.contract))
+            .role("row")
+            .w_full()
+            .px(8.)
+            .center_y()
+            .child(vertical(open, groups, i, None));
+        for stat in columns() {
+            let value = g.counts.get(stat);
+            if value == 0 {
+                line = line.child(
+                    p.label("–", 14., 400., p.muted)
+                        .role("gridcell")
+                        .label("0")
+                        .w(cell)
+                        .align(Align::End),
+                );
+                continue;
+            }
+            let ink = if stat == Stat::Broken {
+                p.danger
+            } else {
+                p.accent
+            };
+            let button = drilldown(p, stat, value, Some(g))
+                .w(cell)
+                .h(40. * scale)
+                .child(gap())
+                .child(
+                    col()
+                        .gap(1.)
+                        .child(p.label(value.to_string(), 14., 500., ink))
+                        .child(el().h(1.).w_full().fill(ink.alpha(0.65))),
+                );
+            line = line.child(vertical(button, groups, i, Some(stat)));
+        }
+        grid = grid.child(line).child(
+            el().w_full()
+                .h(1.)
+                .fill(p.k.c.border_muted)
+                .key(format!("stats-divider-{}", g.contract)),
+        );
+    }
+    if width > wide {
+        row().w_full().scroll_x().child(grid)
+    } else {
+        grid
+    }
+}
+
+pub(super) fn view(s: &State, p: Style, width: f32, height: f32) -> (El, String) {
+    let data = summarize(s);
+    let n = data.total.get(Stat::All);
+    let len = data.groups.len();
+    let pad = pane_pad(width);
+    let wide = width - 2. * pad;
+    let dense = height < 680.;
+    let mut list = scroll("stats-list").pb(24.);
     if n == 0 {
         let title = if s.importing {
             "Finding collections…"
@@ -188,8 +442,9 @@ pub(super) fn view(s: &State, p: Style, width: f32) -> (El, String) {
                 .h(260.)
                 .center()
                 .gap(12.)
-                .child(label(title, 20., 500., p.fg))
-                .child(btn(
+                .child(p.label(title, 20., 600., p.fg))
+                .child(navigation(
+                    s,
                     p,
                     "browse-collections",
                     "Browse collections",
@@ -197,137 +452,18 @@ pub(super) fn view(s: &State, p: Style, width: f32) -> (El, String) {
                 )),
         );
     } else {
-        let size = (content - 54.) / 4.;
-        let mut metrics = row().w_full().gap(18.);
-        for stat in [
-            Some(Stat::All),
-            None,
-            Some(Stat::Pending),
-            Some(Stat::Broken),
-        ] {
-            let (button, title, value) = if let Some(stat) = stat {
-                let value = total.get(stat);
-                (drilldown(p, stat, value, None), stat.title(), value)
-            } else {
-                (
-                    press(p, "stats-collections", "Show collections", |s, _| {
-                        s.collection_page = 0;
-                        s.goto(Tab::Collections)
-                    }),
-                    "Collections",
-                    len,
-                )
-            };
-            let color = if stat == Some(Stat::Broken) && value > 0 {
-                p.red
-            } else {
-                p.fg
-            };
-            metrics = metrics.child(
-                button.w(size).h(68.).px(6.).child(
-                    col()
-                        .gap(4.)
-                        .child(label(title, 14., 450., p.muted))
-                        .child(label(value.to_string(), 30., 550., color)),
-                ),
-            );
-        }
-        let mut bars = row().w_full().gap(18.);
-        for stat in Stat::SOURCES {
-            let name = stat.title();
-            let value = total.get(stat);
-            let ratio = value as f32 / n as f32;
-            bars =
-                bars.child(
-                    drilldown(p, stat, value, None).w(size).h(46.).px(6.).child(
-                        col()
-                            .w_full()
-                            .gap(9.)
-                            .child(
-                                row()
-                                    .w_full()
-                                    .center_y()
-                                    .child(label(name, 14., 450., p.fg))
-                                    .child(gap())
-                                    .child(label(value.to_string(), 14., 550., p.fg)),
-                            )
-                            .child(el().w(size - 12.).h(5.).radius(3.).fill(p.soft).child(
-                                el().w((size - 12.) * ratio).h(5.).radius(3.).fill(p.green),
-                            )),
-                    ),
-                );
-        }
-        list = list.child(el().h(12.)).child(metrics).child(el().h(16.)).child(rule(p))
-            .child(el().h(20.)).child(label("Primary media",16.,550.,p.fg))
-            .child(el().h(8.)).child(bars).child(el().h(10.))
-            .child(label("Broken includes unreadable metadata and missing media. Live links aren’t checked.",13.,400.,p.muted).wrap().w_full())
-            .child(el().h(24.));
-        if !reasons.is_empty() {
-            list = list.child(reason_list(s, p, reasons));
-        }
-        let cell = ((content - 180.) / 7.).clamp(66., 108.);
-        let number = |item: El| row().w(cell).child(gap()).child(item);
-        let mut header = row()
-            .h(38.)
-            .center_y()
-            .w_full()
-            .px(6.)
-            .gap(6.)
-            .child(label("Collection", 14., 550., p.fg).grow(1.));
-        for stat in columns() {
-            let title = if stat == Stat::All {
-                "Total"
-            } else {
-                stat.title()
-            };
-            header = header.child(number(label(title, 13., 500., p.muted)));
-        }
-        list = list.child(header).child(rule(p));
-        let page = s.stats_page.min((len - 1) / 100);
-        for group in groups.iter().skip(page * 100).take(100) {
-            let address = group.contract.to_owned();
-            let mut line = row().w_full().px(6.).gap(6.).center_y().child(
-                press(
-                    p,
-                    format!("stats-{address}"),
-                    format!("Open {}", group.name),
-                    move |s, _| s.open_collection(&address),
-                )
-                .grow(1.)
-                .min_w(0.)
-                .h(56.)
-                .child(
-                    col()
-                        .grow(1.)
-                        .min_w(0.)
-                        .child(label(group.name, 14., 500., p.fg).truncate())
-                        .child(label(short(group.contract), 12., 400., p.muted).truncate()),
-                ),
-            );
-            for stat in columns() {
-                let value = group.counts.get(stat);
-                if value == 0 {
-                    line = line.child(number(label("—", 14., 400., p.muted)));
-                    continue;
-                }
-                let color = if stat == Stat::Broken { p.red } else { p.fg };
-                line = line.child(
-                    drilldown(p, stat, value, Some(group))
-                        .w(cell)
-                        .h(44.)
-                        .child(gap())
-                        .child(label(
-                            value.to_string(),
-                            14.,
-                            if stat == Stat::All { 550. } else { 400. },
-                            color,
-                        )),
-                );
-            }
+        list = list.child(summary(s, p, wide, dense, &data));
+        if !data.reasons.is_empty() {
             list = list
-                .child(line.key(format!("stats-row-{}", group.contract)))
-                .child(rule(p).key(format!("stats-divider-{}", group.contract)));
+                .child(reason_list(s, p, data.reasons))
+                .child(el().h(if dense { 16. } else { 20. }));
         }
+        let page = s.stats_page.min((len - 1) / 100);
+        list = list.child(breakdown(
+            p,
+            &data.groups[page * 100..((page + 1) * 100).min(len)],
+            wide,
+        ));
         list = paginated(list, p, page, len, 100, |s, i| s.stats_page = i);
     }
     (
@@ -335,12 +471,22 @@ pub(super) fn view(s: &State, p: Style, width: f32) -> (El, String) {
             .grow(1.)
             .min_h(0.)
             .w_full()
-            .px((width - content) / 2.)
+            .px(pad)
+            .child(
+                row()
+                    .w_full()
+                    .h(if dense { 56. } else { 64. })
+                    .center_y()
+                    .child(collections::accounts(s, p)),
+            )
             .child(list),
-        summary,
+        format!(
+            "{}    ·    {}",
+            count(len, "collection"),
+            count(n, "artwork")
+        ),
     )
 }
-
 #[test]
 fn stats_follow_visible_tokens_and_open_their_collection() {
     use crate::{

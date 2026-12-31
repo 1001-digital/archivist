@@ -72,9 +72,17 @@ impl State {
     }
 
     pub fn import_account(&mut self) {
+        self.field_error = None;
         let input = self.input.text.trim().to_owned();
         if !chain::address(&input) && !input.to_ascii_lowercase().ends_with(".eth") {
-            self.notice = "Enter an Ethereum address or an ENS name ending in .eth.".into();
+            self.field_error = Some((
+                if self.panel == Panel::Account {
+                    "address"
+                } else {
+                    "owner"
+                },
+                "Enter an Ethereum address or an ENS name ending in .eth.".into(),
+            ));
             return;
         }
         self.fetch_account(input, None, Mode::CheckNow);
