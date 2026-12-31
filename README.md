@@ -6,6 +6,8 @@ A native Ethereum art browser for macOS and Linux. Enter an Ethereum address or 
 
 Archivist is a separate app derived from [IPFS Desktop](https://github.com/1001-digital/ipfs-app/tree/cdd90c0). It has its own data directory, database, and [Kubo](https://github.com/ipfs/kubo) identity. The interface uses Rust and [Rune](https://github.com/anomalyco/rune). Artwork playback uses system WebKit.
 
+[Website](https://archivist.1001.digital/) · [Website deployment](docs/website.md) · [Release guide](docs/release.md)
+
 ## Browse
 
 On macOS, move **Archivist.app** into Applications and open it. Local builds are ad hoc signed and unnotarized. On Linux, extract the package and run `./install-for-me.sh` to install for your user and add a launcher. To keep it portable, run `./archivist` with `ipfs` beside it. The optional `./install-desktop-entry.sh` adds a launcher for that folder.

@@ -1,0 +1,15 @@
+{
+  "name": "archivist",
+  "main": "scripts/site/worker.mjs",
+  "compatibility_date": "2026-07-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "archivist.1001.digital", "custom_domain": true }
+  ],
+  "assets": {
+    "directory": "./web",
+    "binding": "ASSETS",
+    "run_worker_first": ["/archivist", "/archivist/*"]
+  }
+}

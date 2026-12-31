@@ -1,0 +1,245 @@
+.features {
+  display: grid;
+  gap: clamp(68px, 8vw, 104px);
+  width: min(1200px, 100% - 48px);
+  margin-inline: auto;
+  padding-block: clamp(68px, 9vw, 128px) clamp(72px, 9vw, 120px);
+}
+
+.feature {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.feature-storage {
+  flex-direction: row-reverse;
+}
+
+.feature-copy {
+  width: 37.5%;
+  margin-inline: 2%;
+}
+
+.feature-copy h2 {
+  font-variation-settings: "opsz" 60;
+}
+
+.feature-copy em {
+  display: block;
+}
+
+.feature-copy p {
+  margin-top: 18px;
+  color: var(--quiet);
+  font-size: clamp(16px, 1.5vw, 18px);
+  line-height: calc(29 / 18);
+  letter-spacing: -0.25px;
+}
+
+/* The illustrated app interface scales as one unit inside the artwork. */
+.feature-demo {
+  container-type: inline-size;
+  width: 51.666667%;
+  aspect-ratio: 620 / 440;
+  overflow: hidden;
+  border-radius: 2.58065% / 3.63636%;
+  user-select: none;
+  pointer-events: none;
+}
+
+.feature-scene {
+  position: relative;
+  width: 620px;
+  height: 440px;
+  transform-origin: top left;
+  scale: tan(atan2(100cqw, 620px));
+  color: #171717;
+  background: white;
+  white-space: nowrap;
+}
+
+.feature-scene > img {
+  position: absolute;
+  top: -90px;
+  left: 0;
+}
+
+.lookup-card {
+  position: absolute;
+  top: 137.39px;
+  left: 55px;
+  width: 510px;
+  height: 165.21px;
+  padding: 35.915px;
+  border-radius: 16.162px;
+  background: #fafafa;
+  filter: drop-shadow(0 3.592px 7.183px #1916391c) drop-shadow(0 23.345px 28.732px #1916392e);
+  font-size: 12.57px;
+  line-height: 17.958px;
+  font-weight: 500;
+}
+
+.lookup-entry {
+  display: grid;
+  grid-template-columns: 1fr 91.585px;
+  gap: 8.979px;
+  margin-block: 7.183px 8.979px;
+  line-height: 39.507px;
+}
+
+.lookup-entry span {
+  border-radius: 7.183px;
+  color: white;
+  background: var(--purple);
+  text-align: center;
+  box-shadow: 0 0.898px 1.346px #0000001f;
+}
+
+.lookup-entry span:first-child {
+  position: relative;
+  padding-inline: 13.02px;
+  color: #171717;
+  background: white;
+  font-weight: 400;
+  text-align: left;
+  box-shadow: inset 0 0 0 1.347px var(--purple);
+}
+
+.lookup-entry span:first-child::after {
+  content: "";
+  position: absolute;
+  top: 11.67px;
+  left: 72.73px;
+  width: 0.898px;
+  height: 16.162px;
+  background: var(--purple);
+}
+
+.lookup-card small {
+  display: block;
+  font-size: 11.673px;
+  line-height: 16.162px;
+  font-weight: 400;
+  color: #525252;
+}
+
+.storage-scene {
+  background: #f6f4ef;
+}
+
+.storage-scene > img {
+  top: 48px;
+  left: -74px;
+}
+
+.storage-card {
+  position: absolute;
+  top: 134px;
+  left: 234px;
+  display: grid;
+  gap: 18px;
+  width: 368px;
+  padding: 24px;
+  border-radius: 14px;
+  background: #fafafa;
+  filter: drop-shadow(0 4px 8px #1916391c) drop-shadow(0 26px 32px #1916392e);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.storage-title {
+  display: grid;
+  grid-template-columns: 1fr 32px;
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 32px;
+  letter-spacing: -0.55px;
+}
+
+.storage-card dl {
+  display: grid;
+  grid-template-columns: 88px 1fr;
+  gap: 10px 12px;
+  padding-top: 18px;
+  border-top: 1px solid #e5e5e5;
+}
+
+.storage-card dt {
+  padding-top: 2px;
+  font-size: 13px;
+  line-height: 16px;
+  color: #525252;
+}
+
+.storage-pinned {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  gap: 6px;
+  color: #007a55;
+  font-weight: 500;
+  line-height: 19px;
+}
+
+.storage-file {
+  display: grid;
+  grid-template-columns: 15px 192.48px 49.52px 13px;
+  place-content: center;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  border-radius: 6px;
+  background: #f5f5f5;
+  font-weight: 500;
+  line-height: 19px;
+}
+
+.storage-file small {
+  color: #525252;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 400;
+}
+
+@media (max-width: 699px) {
+  .features {
+    max-width: 620px;
+    padding-block: 68px 72px;
+    gap: 68px;
+  }
+
+  .feature {
+    flex-direction: column;
+    gap: 24px;
+  }
+
+  .feature-copy,
+  .feature-demo {
+    width: 100%;
+    margin-inline: 0;
+  }
+
+  .feature-copy h2 {
+    font-size: 43px;
+    font-variation-settings: "opsz" 43;
+    line-height: 48px;
+    letter-spacing: -1.7px;
+  }
+
+  .feature-storage em {
+    display: inline;
+    white-space: nowrap;
+  }
+
+  .feature-copy p {
+    margin-top: 12px;
+    font-size: 16px;
+    line-height: 25px;
+    letter-spacing: -0.2px;
+  }
+
+  /* Mobile SVGs are drawn on the 342px version of this scene. */
+  .storage-card picture {
+    scale: calc(620 / 342);
+  }
+}

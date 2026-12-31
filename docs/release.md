@@ -4,6 +4,13 @@ The [release workflow](../.github/workflows/release.yml) builds macOS and Linux 
 
 **Public distribution is off by default.** A manual run builds test artifacts only. A version tag creates a GitHub Release in this repository. A prerelease or a tag with build metadata never promotes stable. No hosting or signing secrets are needed for these internal builds.
 
+## Release options
+
+The [website](website.md) is deployed separately. The app can check for updates automatically regardless of how the release is signed and published.
+
+- **Operator-managed releases** work with the current private repository on GitHub Free. Build from the same reviewed commit on the four target platforms, following the private rehearsal below with the production origin and public key. Keep the production seed on a trusted signing machine. Sign only official builds after reviewing their provenance, macOS notarization and versions. Transfer the signed output to the publishing machine and follow the [Cloudflare R2 instructions](website.md#activate-public-downloads). Record each sequence and use a strictly higher one for the next release, including a future switch to CI.
+- **Automated releases** use the protected GitHub workflow and AWS setup below. The private organization's current plan lacks the required [tag rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets) and [deployment reviewers](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/review-deployments). Keep the gates in place. If moving to CI, check that its run number exceeds the previous public sequence and that the publishing backend serves the configured origin. The AWS OIDC job is specific to AWS. R2 requires its own publishing credentials.
+
 ## Check the release tools locally
 
 Run from the repository root with Rust 1.99 or newer and Python 3.9 or newer. The signing helper has a separate lockfile and uses the same Rune revision as the app. Keep those revisions together when upgrading Rune.
@@ -55,7 +62,7 @@ Use an isolated machine or VM and a private HTTPS host with a trusted certificat
 4. On the first build, use **Settings → Updates**. Check that the download waits for approval and that an unfinished pin, another profile or unsaved connection changes prevent restarting. Restart and confirm the installed version, library tag, peer ID, pinned contents and desktop launcher.
 5. Repeat with a disposable profile for the [failure cases](updates.md#rollout). A failed restart should bring back the previous build with an error message. Check that only one local Kubo process owns that profile.
 
-## Configure official distribution
+## Configure automated distribution with GitHub and AWS
 
 Complete the [private upgrade rehearsal](updates.md#rollout) and approve the public binaries, host and licenses before enabling the channel. The release job publishes the curated notes from the tagged commit. It never uses the private GitHub changelog for the site.
 
@@ -77,7 +84,7 @@ Complete the [private upgrade rehearsal](updates.md#rollout) and approve the pub
 | `archivist-signing` | Secret `ARCHIVIST_UPDATE_SIGNING_KEY` containing the 32-byte Rune signing seed in standard base64. |
 | `archivist-publishing` | Variables `ARCHIVIST_RELEASE_BUCKET`, `ARCHIVIST_AWS_REGION`, `ARCHIVIST_AWS_ROLE_ARN`. Set `ARCHIVIST_FIRST_RELEASE=true` only for an intentional first publication, then remove it. |
 
-The hosting job exchanges GitHub’s OIDC token for a short-lived AWS role. Restrict its audience to `sts.amazonaws.com` and its subject to `repo:1001-digital/archivist:environment:archivist-publishing`. Allow reading the stable index, writing `archivist/index.html`, `archivist/stable/latest.json` and `archivist/releases/*`, and no deletes. Ensure an absent index returns `NoSuchKey` on bootstrap. S3 may need limited bucket listing permission to distinguish missing objects from denied access. Require conditional writes for releases and the stable index in the bucket policy. Keep the bucket private behind the approved HTTPS origin.
+The hosting job exchanges GitHub’s OIDC token for a short-lived AWS role. Restrict its audience to `sts.amazonaws.com` and its subject to `repo:1001-digital@70171842/archivist@1517376357:environment:archivist-publishing`. This repo uses [immutable OIDC subjects](https://docs.github.com/en/actions/reference/security/oidc). Verify the prefix with `gh api repos/1001-digital/archivist/actions/oidc/customization/sub` before provisioning the role. Allow reading the stable index, writing `archivist/index.html`, `archivist/stable/latest.json` and `archivist/releases/*`, and no deletes. Ensure an absent index returns `NoSuchKey` on bootstrap. S3 may need limited bucket listing permission to distinguish missing objects from denied access. Require conditional writes for releases and the stable index in the bucket policy. Keep the bucket private behind the approved HTTPS origin.
 
 ## Publish and recover
 

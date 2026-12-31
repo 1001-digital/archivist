@@ -15,7 +15,9 @@ Checks run in the background. The app saves the choice and next check time in `u
 
 The [release workflow](../.github/workflows/release.yml) packages Kubo with each of four builds and records tagged releases in the private GitHub repository. [GitHub Releases require repository read access](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases).
 
-Once enabled, a protected stable tag such as `v1.2.0` starts the official build and approval process. The [publisher](../scripts/release/release.py) uploads approved binaries, licenses, checksums, curated release notes and update metadata to a separate static bucket behind a 1001-controlled HTTPS domain. People running 1.1.0 see the offer on their next check after promotion. See the [release guide](release.md) for the required configuration and recovery steps.
+The [website](website.md) at `https://archivist.1001.digital` reads the same stable feed as installed clients. The site can be deployed independently of a release.
+
+In the automated workflow, a protected stable tag such as `v1.2.0` starts the official build and approval process. The [publisher](../scripts/release/release.py) uploads approved binaries, licenses, checksums, curated release notes and update metadata to a separate static bucket behind a 1001-controlled HTTPS domain. People running 1.1.0 see the offer on their next check after promotion. See the [release guide](release.md) for the required configuration and recovery steps.
 
 | Example path under the download host | Purpose |
 | --- | --- |

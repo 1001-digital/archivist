@@ -59,7 +59,7 @@
     <h2>What changed</h2>
     <p id="notes"></p>
   </section>
-  <details>
+  <details id="verify">
     <summary>Verify your download</summary>
     <p>Save the <a data-file="SHA256SUMS">checksums</a>, <a data-file="SHA256SUMS.sig">signature</a> and <a data-file="archivist.pem">verification key</a> beside your download.</p>
     <p>Use OpenSSL 3 or later. Compare the first command’s fingerprint with the one published separately by 1001, then verify the signature.</p>
@@ -84,6 +84,11 @@ openssl pkeyutl -verify -rawin -pubin -inkey archivist.pem -sigfile SHA256SUMS.s
     document.getElementById("notes").textContent = String(release.notes).slice(0, 2000);
     statusLine.textContent = "Download version " + release.version;
     document.getElementById("release").hidden = false;
+    if (location.hash === "#verify") {
+      const details = document.getElementById("verify");
+      details.open = true;
+      details.scrollIntoView();
+    }
   }
   load().catch(() => { statusLine.textContent = "Downloads are unavailable. Reload the page to try again."; });
 </script>

@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Archivist — Ethereum art, on your desktop.</title>
+  <meta name="description" content="Browse any Ethereum account without connecting a wallet. Save IPFS artwork locally on macOS and Linux.">
+  <meta name="theme-color" content="#fdfcfa">
+  <link rel="canonical" href="https://archivist.1001.digital/">
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="preload" href="fonts/newsreader-latin-standard-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/newsreader-latin-standard-italic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="preview.css">
+  <link rel="stylesheet" href="features.css">
+  <script src="downloads.js" defer></script>
+</head>
+<body>
+  <main>
+    <section class="hero" aria-labelledby="headline">
+      <picture class="arch">
+        <source media="(max-width: 699px)" srcset="assets/6b722623e959379c.svg">
+        <img src="assets/ef6ad40f6973ac26.svg" alt="">
+      </picture>
+      <header>
+        <a class="brand" href="/" aria-label="Archivist home">
+          <picture class="portal">
+            <source media="(max-width: 699px)" srcset="assets/e468a2432db8e6c4.svg">
+            <img src="assets/1af3c5ac93055d9e.svg" alt="">
+          </picture>
+          <span>Archivist</span>
+        </a>
+        <nav aria-label="Main">
+          <a href="#features">Features</a>
+          <a href="#faq">FAQ</a>
+          <a href="#install">Install</a>
+        </nav>
+      </header>
+      <div class="intro">
+        <h1 id="headline">Ethereum art,<span> </span><em>on your desktop.</em></h1>
+        <p>Browse any account without connecting a wallet. <br>Save IPFS artwork locally on macOS and Linux.</p>
+        <div class="actions">
+          <a class="cta" href="#install">
+            <span id="primary-label">Get the desktop app</span>
+            <img src="assets/487de502e0421d4b.svg" alt="">
+          </a>
+          <a class="all" href="#install">All downloads <img src="assets/dba705d1c68d23d8.svg" alt=""></a>
+        </div>
+      </div>
+      <div class="preview-slot">
+        <div class="app-preview" aria-hidden="true">
+          <div class="preview-toolbar">
+            <picture class="preview-lights">
+              <source media="(max-width: 699px)" srcset="assets/2b99f738155955f1.svg">
+              <img src="assets/d5222298287e106c.svg" alt="">
+            </picture>
+            <ul class="preview-tabs">
+              <li>Collections</li>
+              <li>Gallery</li>
+              <li>Files</li>
+              <li>Activity</li>
+              <li>Stats</li>
+            </ul>
+            <div class="preview-tools">
+              <picture>
+                <source media="(max-width: 699px)" srcset="assets/a885d50c0a77254c.svg">
+                <img src="assets/b33b9625a940852e.svg" alt="">
+              </picture>
+              <picture>
+                <source media="(max-width: 699px)" srcset="assets/160c225373e0000a.svg">
+                <img src="assets/f0aedd0e7e9df3e2.svg" alt="">
+              </picture>
+              <picture>
+                <source media="(max-width: 699px)" srcset="assets/855b7ecef978e944.svg">
+                <img src="assets/eed606050eee8561.svg" alt="">
+              </picture>
+            </div>
+          </div>
+          <div class="preview-controls">
+            <div class="preview-account">
+              onezerozeroone.eth
+              <picture>
+                <source media="(max-width: 699px)" srcset="assets/4e15b2a025e51e2c.svg">
+                <img src="assets/a94616b3f0bb9663.svg" alt="">
+              </picture>
+              <picture class="preview-refresh">
+                <source media="(max-width: 699px)" srcset="assets/f49c648120e89976.svg">
+                <img src="assets/5db362b028762480.svg" alt="">
+              </picture>
+            </div>
+            <div class="preview-manage">
+              <picture>
+                <source media="(max-width: 699px)" srcset="assets/4b5eabe9728c4fd2.svg">
+                <img src="assets/4d1fc13b651b06cc.svg" alt="">
+              </picture>
+              Manage
+            </div>
+          </div>
+          <div class="preview-collections">
+            <figure>
+              <img src="assets/ec046beba7c61721.png" alt="">
+              <figcaption>Art Blocks <small>1 artwork</small></figcaption>
+            </figure>
+            <figure>
+              <img src="assets/4f3b7847af7fd514.png" alt="">
+              <figcaption>Checks <small>1 artwork</small></figcaption>
+            </figure>
+            <figure>
+              <img src="assets/13e057c3c070d925.png" alt="">
+              <figcaption>Consensus Met <small>1 artwork</small></figcaption>
+            </figure>
+            <figure>
+              <img src="assets/bb728d62ab07ae2c.png" alt="">
+              <figcaption>Rubik’s Check <small>1 artwork</small></figcaption>
+            </figure>
+            <figure>
+              <img class="preview-opepen" src="assets/0d80bc68b3b01c79.png" alt="">
+              <figcaption>Opepen <small>1 artwork</small></figcaption>
+            </figure>
+            <figure>
+              <img src="assets/021553615671873a.png" alt="">
+              <figcaption>The Garden <small>1 artwork</small></figcaption>
+            </figure>
+          </div>
+          <div class="preview-status">
+            <span>Online</span>
+            <span>6 collections    ·    6 artworks</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="features" aria-label="Features">
+      <article class="feature">
+        <div class="feature-copy">
+          <h2>Start with <em>an address.</em></h2>
+          <p>Paste an Ethereum address or enter an ENS name. Collections appear as Archivist finds them. Open a work to see its details or view it full screen.</p>
+        </div>
+        <div class="feature-demo" role="img" aria-label="Archivist showing the ENS name visualizevalue.eth over Opepen #5432. No wallet connection is needed.">
+          <div class="feature-scene lookup-scene">
+            <img src="assets/a6f1f154ab069699.png" alt="" width="620" height="620" loading="lazy">
+            <div class="lookup-card">
+              Ethereum address or ENS name
+              <div class="lookup-entry">
+                <span>visualizevalue.eth</span>
+                <span>Browse</span>
+              </div>
+              <small>No wallet connection needed. Archivist saves IPFS artwork locally.</small>
+            </div>
+          </div>
+        </div>
+      </article>
+      <article class="feature feature-storage">
+        <div class="feature-copy">
+          <h2>Keep a <em>local copy.</em></h2>
+          <p>Archivist pins artwork from IPFS on your computer. Even if a piece changes hands, the copy you saved stays in your archive.</p>
+        </div>
+        <div class="feature-demo" role="img" aria-label="Opepen #7775 with the file sprint-10.svg marked as pinned from IPFS.">
+          <div class="feature-scene storage-scene">
+            <img src="assets/0d80bc68b3b01c79.png" alt="" width="392" height="392" loading="lazy">
+            <div class="storage-card">
+              <div class="storage-title">
+                Opepen #7775
+                <picture>
+                  <source media="(max-width: 699px)" srcset="assets/fa7bdd65055ab7e5.svg">
+                  <img src="assets/1d72e13de9cf841b.svg" alt="">
+                </picture>
+              </div>
+              <dl>
+                <dt>Source</dt>
+                <dd>IPFS</dd>
+                <dt>Status</dt>
+                <dd class="storage-pinned">
+                  <picture>
+                    <source media="(max-width: 699px)" srcset="assets/553a1585085828a6.svg">
+                    <img src="assets/d0febb16aea7ae22.svg" alt="">
+                  </picture>
+                  Pinned
+                </dd>
+                <dt>IPFS size</dt>
+                <dd>65.8 KB</dd>
+              </dl>
+              <div class="storage-file">
+                <picture>
+                  <source media="(max-width: 699px)" srcset="assets/74178e948beee8f7.svg">
+                  <img src="assets/0ca3c507219ed3bb.svg" alt="">
+                </picture>
+                sprint-10.svg
+                <small>65.8 KB</small>
+                <picture>
+                  <source media="(max-width: 699px)" srcset="assets/943b16a7a681e401.svg">
+                  <img src="assets/7d545885494ba44a.svg" alt="">
+                </picture>
+              </div>
+            </div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <section id="install" aria-labelledby="download-title">
+      <div class="install-heading">
+        <div class="app-icon">
+          <picture>
+            <source media="(max-width: 699px)" srcset="assets/4146c64fabe1c26e.svg">
+            <img src="assets/dc08fbcd2a954609.svg" alt="">
+          </picture>
+          <picture class="portal">
+            <source media="(max-width: 699px)" srcset="assets/735e3381527fe6bb.svg">
+            <img src="assets/2bb1cc8b18c7d397.svg" alt="">
+          </picture>
+        </div>
+        <h2 id="download-title">Download <em>Archivist</em></h2>
+        <p id="release-status" role="status">Public downloads are coming soon.</p>
+      </div>
+      <div class="builds">
+        <article id="macos" aria-labelledby="mac-title">
+          <h3 id="mac-title">macOS</h3>
+          <p>macOS 13 or later</p>
+          <a data-file="archivist-macos-arm64.zip" aria-disabled="true" aria-label="Download for Mac with Apple silicon">
+            <span>Apple silicon<small>ARM64  ·  .zip</small></span>
+            <img src="assets/8a61931398dafd89.svg" alt="">
+          </a>
+          <a data-file="archivist-macos-amd64.zip" aria-disabled="true" aria-label="Download for Intel Mac">
+            <span>Intel Mac<small>x86-64  ·  .zip</small></span>
+            <img src="assets/8a61931398dafd89.svg" alt="">
+          </a>
+          <p>Open the ZIP, then drag Archivist.app into Applications. Open Archivist from there.</p>
+        </article>
+        <article id="linux" aria-labelledby="linux-title">
+          <h3 id="linux-title">Linux</h3>
+          <p>64-bit Linux</p>
+          <a data-file="archivist-linux-amd64.tar.gz" aria-disabled="true" aria-label="Download for Linux on Intel or AMD">
+            <span>Intel or AMD<small>x86-64  ·  .tar.gz</small></span>
+            <img src="assets/8a61931398dafd89.svg" alt="">
+          </a>
+          <a data-file="archivist-linux-arm64.tar.gz" aria-disabled="true" aria-label="Download for Linux on ARM64">
+            <span>ARM<small>ARM64  ·  .tar.gz</small></span>
+            <img src="assets/8a61931398dafd89.svg" alt="">
+          </a>
+          <p>Extract the archive. Open a terminal in the extracted folder and run the installer for your user account.</p>
+          <code>./install-for-me.sh</code>
+        </article>
+      </div>
+      <a id="verify" hidden>Verify your download</a>
+    </section>
+
+    <section id="faq" aria-labelledby="faq-title">
+      <h2 id="faq-title">Common <em>questions</em></h2>
+      <dl>
+        <div>
+          <dt>Do I need to connect a wallet?</dt>
+          <dd>No. Enter an Ethereum address or an ENS name to browse public holdings. You never need to sign a message.</dd>
+        </div>
+        <div>
+          <dt>Which artworks can I browse?</dt>
+          <dd>Archivist looks for ERC-721 and ERC-1155 tokens on Ethereum mainnet. Some artwork may be missing if the index is incomplete or the media is unavailable.</dd>
+        </div>
+        <div>
+          <dt>What gets saved on my computer?</dt>
+          <dd>Archivist pins available IPFS files to your computer. Other works may still need a network connection. IPFS is public, so peers can request the files you pin.</dd>
+        </div>
+        <div>
+          <dt>Where can I run Archivist?</dt>
+          <dd>Archivist supports macOS on Intel and Apple silicon, and Linux on x86-64 and ARM64.</dd>
+        </div>
+      </dl>
+    </section>
+  </main>
+
+  <footer>
+    <picture class="portal">
+      <source media="(max-width: 699px)" srcset="assets/398c8dedb5bfe33a.svg">
+      <img src="assets/770255a4f14f1911.svg" alt="">
+    </picture>
+    <h2>Art on <em>your desktop.</em></h2>
+    <a class="cta" href="#install">Download Archivist <img src="assets/629da55c0a2de6e0.svg" alt=""></a>
+    <p>For macOS and Linux</p>
+  </footer>
+</body>
+</html>

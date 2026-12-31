@@ -1,5 +1,6 @@
 """Offline release tests. Exercise real Rune signatures and a simulated S3 origin."""
 import base64
+from html.parser import HTMLParser
 import io
 import json
 import os
@@ -10,6 +11,26 @@ import unittest
 from unittest.mock import patch
 
 import release
+
+
+class DownloadPage(unittest.TestCase):
+    def test_website_matches_the_signed_installer_set(self):
+        packages = {name for name in release.PACKAGES if name.endswith((".zip", ".tar.gz"))}
+        site = (release.HERE.parents[1] / "web/index.html").read_text(encoding="utf-8")
+        links = []
+
+        class Installers(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                attributes = dict(attrs)
+                if tag == "a" and "data-file" in attributes:
+                    links.append(attributes)
+
+        Installers().feed(site)
+        self.assertCountEqual([link["data-file"] for link in links], packages)
+        for link in links:
+            self.assertNotIn("href", link)
+            self.assertEqual(link["aria-disabled"], "true")
+        self.assertIn('id="verify"', release.download_page())
 
 
 class Fixture(unittest.TestCase):
