@@ -154,6 +154,15 @@ class Release:
                         f"Payload mismatch for {key}")
         return version, sequence
 
+    def check_channel(self):
+        root = HERE.parents[1]
+        site = json.loads((root / "wrangler.jsonc").read_text(encoding="utf-8"))
+        require(site["vars"][PUBLIC_KEY] == self.key and
+                (root / "docs/archivist.pem").read_bytes() == self.pem,
+                "The updater, download service and published key must agree")
+        require(any(route.get("custom_domain") and "https://" + route["pattern"] == self.origin
+                    for route in site["routes"]), "Unknown update origin")
+
     def verify(self):
         self.validate_feed((self.directory / "latest.json").read_bytes(), local=True)
         require((self.directory / "archivist.pem").read_bytes() == self.pem, "Wrong release key")
@@ -264,6 +273,7 @@ def main():
     if args.command in ("check", "sign", "advance") and not args.file:
         parser.error("Provide release notes for check/sign or the previous feed for advance")
     if args.command == "check":
+        release.check_channel()
         read_notes(args.file)
     elif args.command == "sign":
         release.sign(args.file)

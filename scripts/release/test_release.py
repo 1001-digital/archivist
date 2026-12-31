@@ -14,6 +14,17 @@ import release
 
 
 class DownloadPage(unittest.TestCase):
+    def test_channel_matches_the_deployed_site_and_published_key(self):
+        config = json.loads((release.HERE.parents[1] / "wrangler.jsonc").read_text(encoding="utf-8"))
+        with patch.dict(os.environ, ARCHIVIST_UPDATE_ORIGIN="https://archivist.1001.digital",
+                        ARCHIVIST_UPDATE_PUBLIC_KEY=config["vars"][release.PUBLIC_KEY],
+                        RELEASE_VERSION="0.1.0", ARCHIVIST_UPDATE_SEQUENCE="1"):
+            candidate = release.Release(Path("dist"))
+            candidate.check_channel()
+            candidate.origin = "https://elsewhere.example.org"
+            with self.assertRaisesRegex(ValueError, "origin"):
+                candidate.check_channel()
+
     def test_website_matches_the_signed_installer_set(self):
         packages = {name for name in release.PACKAGES if name.endswith((".zip", ".tar.gz"))}
         site = (release.HERE.parents[1] / "web/index.html").read_text(encoding="utf-8")
@@ -72,6 +83,16 @@ class Fixture(unittest.TestCase):
         self.assertNotIn(b"private.txt", (self.dist / "SHA256SUMS").read_bytes())
         self.assertNotIn((self.root / "key").read_bytes().strip(), self.feed)
         self.candidate.verify()
+
+    def test_live_verification_retries_feed_then_checks_all_files(self):
+        with self.assertRaisesRegex(ValueError, "key must agree"):
+            self.candidate.check_channel()
+        with patch.object(release.time, "sleep") as pause, patch.object(release, "verify_download") as get:
+            get.side_effect = [ValueError("not live yet"), None] + [None] * len(release.PUBLIC_FILES)
+            self.candidate.verify_live()
+        pause.assert_called_once_with(10)
+        self.assertEqual([call.args[1] for call in get.call_args_list], [release.INDEX] * 2 +
+                         [self.candidate.prefix + name for name in release.PUBLIC_FILES])
 
     def test_rejects_malformed_or_changed_targets(self):
         for field, value in (("app", "other"), ("sequence", 11), ("channel", "beta"),

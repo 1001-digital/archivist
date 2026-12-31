@@ -1,10 +1,10 @@
 # Archivist website and downloads
 
-[archivist.1001.digital](https://archivist.1001.digital/) is a Cloudflare Worker with static assets. The HTML, responsive CSS, JavaScript, Figma assets and self-hosted fonts live under [web](../web). The app and website share a repository and release metadata. Deploying the website never uploads the repository, development builds, signing material or a new release.
+[archivist.1001.digital](https://archivist.1001.digital/) is a Cloudflare Worker with static assets. The HTML, responsive CSS, JavaScript, Figma assets and self-hosted fonts live under [web](../web). The app and website share a repository and release metadata. A website deployment uploads only the Worker and static assets.
 
 ## Preview and deploy the website
 
-Run from the repository root with Node.js and Wrangler 4. The site has no build step.
+Run from the repository root with Node.js 22 or newer and Wrangler 4. The site has no build step.
 
 ```sh
 node --test scripts/site/*.test.mjs
@@ -35,35 +35,47 @@ node --test scripts/site/*.test.mjs
 
 Inspect both images and check the title, description and image alt text in `web/index.html` before deploying.
 
-## Activate public downloads
+## Public downloads from GitHub
 
-Before the first release, the Worker has no release storage binding. The feed returns 404, the landing page shows the availability message and the four download links are disabled. The app’s manual download URL, `/archivist/`, redirects to the install section.
+The [release workflow](release.md) publishes the six archives and signed metadata together as an immutable GitHub Release. The [Worker](../scripts/site/worker.mjs) routes `/archivist` and `/archivist/*` before static assets. Keep those routes and the public `ARCHIVIST_UPDATE_PUBLIC_KEY` variable in [wrangler.jsonc](../wrangler.jsonc). Normal releases need no bucket, GitHub token in the Worker or site redeployment.
 
-1. Approve a dedicated private Cloudflare R2 bucket for releases. Keep public bucket access off. Add a binding to the top level of `wrangler.jsonc` using the actual bucket name, then redeploy the Worker. Keep this binding in the configuration on future deployments.
+- `/archivist/` takes visitors to `/#install`. Before the first release, the stable feed returns 404 and the four download links remain disabled.
+- `/archivist/stable/latest.json` reads [GitHub’s latest asset](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases) and checks the feed identity. The [GitHub adapter](../scripts/site/github.mjs) verifies `SHA256SUMS.sig` with the configured Ed25519 public key and matches the exact feed bytes against the signed `latest.json` digest. It serves the verified feed with `Cache-Control: no-store`.
+- `/archivist/releases/VERSION/FILENAME` maps only the allowed release filenames to GitHub tag `vVERSION`. The Worker follows redirects internally, restricts destinations to the project’s release paths and GitHub asset hosts, and streams packages with single-range support. These files are immutable. Installed apps verify their own Rune targets. For manual downloads use [the signed checksum list](verify.md).
 
-   ```json
-   "r2_buckets": [{ "binding": "RELEASES", "bucket_name": "archivist-releases" }]
-   ```
+Keep response bytes intact on all feed and package paths. Disable browser challenges, redirects, HTML rewriting and cache rules that override freshness there. The app rejects redirected downloads.
 
-2. Give the release operator [S3 API credentials scoped to this bucket](https://developers.cloudflare.com/r2/api/tokens/) with Object Read & Write. Use a dedicated local AWS CLI profile. Store credentials outside this repository. The website code only reads the allowlisted release objects. It never uses the publisher's credentials.
-3. Build, sign and verify the four official targets following the [release guide](release.md). All builds and the signer must use `ARCHIVIST_UPDATE_ORIGIN=https://archivist.1001.digital`. Confirm that all targets use the same release version, positive increasing sequence and public key. Publish the release key fingerprint separately.
-4. On the publishing machine, set the public key, version and sequence to those of the approved build. Keep the signing seed off this machine. Configure the [R2 endpoint](https://developers.cloudflare.com/r2/examples/aws/aws-cli/) using a dedicated profile and the actual account ID. The following example assumes the approved archives and signed metadata are in `dist/`.
+## Check public downloads
 
-   ```sh
-   export AWS_PROFILE=archivist-releases AWS_REGION=auto
-   export AWS_ENDPOINT_URL_S3="https://${CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com"
-   export ARCHIVIST_RELEASE_BUCKET=archivist-releases
-   export ARCHIVIST_UPDATE_ORIGIN=https://archivist.1001.digital
-   cargo build --locked --target-dir target --manifest-path scripts/release/Cargo.toml
-   python3 scripts/release/release.py verify dist
-   ```
+Run these checks after deployment. Before the first publication, expect a 404 for the feed. Once a stable release exists, expect a direct 200 and a version matching GitHub's latest release.
 
-5. After release approval, run the publisher. Set `ARCHIVIST_FIRST_RELEASE=true` only for intentional bootstrap of an empty channel. Omit that variable from every subsequent publication.
+```sh
+origin=https://archivist.1001.digital
+curl -fsS "$origin/release-key.txt"
+curl -sSI "$origin/archivist/stable/latest.json"
+gh release view --repo 1001-digital/archivist --json tagName,isImmutable
+```
 
-   ```sh
-   ARCHIVIST_FIRST_RELEASE=true ARCHIVIST_PUBLISH_STABLE=true python3 scripts/release/release.py publish dist
-   ```
+Compare the key fingerprint with [the pinned copy](verify.md). Confirm the four download links, the verification link for that tag and an older app’s update offer. The publishing job runs `python3 scripts/release/release.py live dist` with the signed files and matching build variables to check the feed and all 11 versioned objects.
 
-6. Confirm that the website offers all four packages, that `/archivist/#verify` opens the checksum instructions and that installed apps see the same version. Check interrupted downloads and rollbacks before expanding distribution.
+If the feed returns 502, check the deployed public key, GitHub asset availability and the detached signature. Missing or invalid metadata can block the feed even if individual packages are accessible. Never post temporary redirect URLs from GitHub in issue reports. For a failed live check after publication, follow [release recovery](release.md#retry-and-recovery).
 
-The publisher uploads versioned objects first, verifies their exact bytes through the Worker and promotes the signed feed last with an [atomic conditional write](https://developers.cloudflare.com/r2/api/s3/api/). Clients require direct HTTPS responses for the feed and packages. Cloudflare challenges, HTML rewriting, redirects or other response transformations on these routes can break verification.
+## Optional R2 origin
+
+Use this only for an explicitly operator-managed installation. A `RELEASES` binding takes precedence over GitHub for all release paths. This mode serves stored objects directly, including the standalone download page at `/archivist/`. The [operator’s publisher](../scripts/release/release.py) validates and promotes the feed. A new GitHub release will not refresh this bucket. If your installation has no corresponding GitHub tags, point the [website verification link](../web/downloads.js) at `/archivist/#verify`.
+
+1. Provision a dedicated private bucket and [bind it to the Worker](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/) as `RELEASES`. Keep public bucket access off. Deploy the binding only for the chosen operator origin. The Worker uses only read operations.
+2. On the publishing machine configure a dedicated AWS CLI profile with [bucket-scoped R2 credentials](https://developers.cloudflare.com/r2/api/tokens/) for object reads and writes. Keep the signing seed off this machine. Transfer the approved [operator release](release.md#optional-operator-publication) into `dist/`. Set `RELEASE_VERSION`, `ARCHIVIST_UPDATE_SEQUENCE`, `ARCHIVIST_UPDATE_PUBLIC_KEY` and `ARCHIVIST_UPDATE_ORIGIN` exactly as used for signing.
+3. Set the account ID and bucket name for the [R2 S3 endpoint](https://developers.cloudflare.com/r2/examples/aws/aws-cli/), verify the release and publish only after approval.
+
+```sh
+export AWS_PROFILE=archivist-releases AWS_REGION=auto
+export AWS_ENDPOINT_URL_S3="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"
+export ARCHIVIST_RELEASE_BUCKET=archivist-releases
+cargo build --locked --target-dir target --manifest-path scripts/release/Cargo.toml
+python3 scripts/release/release.py verify dist
+ARCHIVIST_PUBLISH_STABLE=true python3 scripts/release/release.py publish dist
+python3 scripts/release/release.py live dist
+```
+
+For the initial publication to an intentionally empty channel only, prefix the publish command with `ARCHIVIST_FIRST_RELEASE=true`. The publisher checks the previous feed, uploads immutable objects, reads the bytes back over HTTPS, and conditionally replaces the stable feed last. If interrupted, inspect the current feed before retrying with identical artifacts. Preserve both the last version and sequence when changing backends.

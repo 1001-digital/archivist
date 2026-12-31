@@ -72,7 +72,7 @@ jobs:
           ARCHIVIST_UPDATE_ORIGIN: ${{ vars.ARCHIVIST_UPDATE_ORIGIN }}
           ARCHIVIST_UPDATE_PUBLIC_KEY: ${{ vars.ARCHIVIST_UPDATE_PUBLIC_KEY }}
         run: |
-          scripts/release/check-tag.sh
+          scripts/release/check-tag.sh --current
           python3 scripts/release/release.py check dist "docs/releases/$RELEASE_VERSION.txt"
 
   build:

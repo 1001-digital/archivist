@@ -1,6 +1,6 @@
 # Distributing and updating Archivist
 
-Archivist uses [Rune Update](../src/updates/) for official macOS and Linux builds distributed over HTTPS. Public distribution is disabled until the release owner [configures and approves the stable channel](release.md). Pushing to `main` does not update installed copies.
+Archivist uses [Rune Update](../src/updates/) for official macOS and Linux builds distributed over HTTPS. Only official builds participate in the [stable channel](release.md). Pushing to `main` and running a manual preview leave installed copies unchanged.
 
 ## What users see
 
@@ -13,17 +13,17 @@ Checks run in the background. The app saves the choice and next check time in `u
 
 ## Distribution
 
-The [release workflow](../.github/workflows/release.yml) packages Kubo with each of four builds and records tagged releases in the private GitHub repository. [GitHub Releases require repository read access](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases).
+The [release workflow](../.github/workflows/release.yml) packages Archivist and Kubo for four platforms. A protected, SSH-signed stable tag such as `v1.2.0` starts the release. Separate jobs build and test each package, sign and notarize the Mac apps, then sign the final update metadata. The publishing job checks the draft files against the signed build before making the [GitHub Release](https://github.com/1001-digital/archivist/releases) immutable and marking it latest.
 
-The [website](website.md) at `https://archivist.1001.digital` reads the same stable feed as installed clients. The site can be deployed independently of a release.
+The [website Worker](website.md) serves both the app and the download page from `https://archivist.1001.digital`. It follows GitHub’s temporary release redirects internally. Direct requests for the feed and packages must stay on the app’s trusted HTTPS origin. A website deployment alone never advances the release.
 
-In the automated workflow, a protected stable tag such as `v1.2.0` starts the official build and approval process. The [publisher](../scripts/release/release.py) uploads approved binaries, licenses, checksums, curated release notes and update metadata to a separate static bucket behind a 1001-controlled HTTPS domain. People running 1.1.0 see the offer on their next check after promotion. See the [release guide](release.md) for the required configuration and recovery steps.
-
-| Example path under the download host | Purpose |
+| Path on the download host | Purpose |
 | --- | --- |
-| `/archivist/` | Installation instructions and all four downloads |
-| `/archivist/releases/1.2.0/` | Immutable packages and notes for that version |
-| `/archivist/stable/latest.json` | Small, frequently revalidated index with signed targets |
+| `/archivist/` | Takes the browser to the installation section. |
+| `/archivist/releases/1.2.0/FILENAME` | An immutable package, release note, checksum, key or manifest. |
+| `/archivist/stable/latest.json` | The verified feed from GitHub’s latest release. |
+
+The [release guide](release.md) covers the signing environments, tag checks, rehearsal and recovery. For a first install, follow [Verify a download](verify.md).
 
 ### Who installs the update?
 
@@ -32,17 +32,9 @@ In the automated workflow, a protected stable tag such as `v1.2.0` starts the of
 | Official, writable macOS app | Replace the whole signed app bundle, including `ipfs`. |
 | Official per-user Linux installation | Replace the managed directory under `~/.local/lib/archivist`, keeping the launcher path stable. |
 | Portable archive, read-only location or unrecognized install | Offer **View downloads**. Never overwrite an arbitrary folder or request elevated privileges. |
-| Future APT, Flatpak or other managed package | Show **Managed by your package manager**. Leave checks and installation to that manager. |
+| Externally managed installation | Show **Managed by your package manager**. Leave checks and installation to that manager. |
 
-The conventional macOS option is [Sparkle](https://sparkle-project.org/documentation/customization/). Linux packages commonly update through [APT](https://manpages.debian.org/stable/apt/apt-secure.8.en.html) or [Flatpak](https://docs.flatpak.org/en/latest/using-flatpak.html). For Archivist’s direct builds, [`rune-update` at our pinned Rune revision](https://github.com/anomalyco/rune/tree/79f486732d8f0e331b8d553b360a0a2c7720dbeb/crates/rune-update) provides a shared feed reader, verification, staging, restart and recovery. This lets us keep one release process and one settings UI. Keep the download page usable independently.
-
-## Release procedure
-
-1. Tag a reviewed commit, for example `v1.2.0`. Use the normalized tag as the packaged version, including `VERSION`, the updater and a side-effect-free `archivist --version`. Preserve the numeric Mac bundle build number. Manual builds and prereleases never advance stable.
-2. Use the [packaging script](../scripts/package.sh) to sign the bundled executable and Mac app with Developer ID, enable hardened runtime, notarize, staple the ticket to the app and verify the final ZIP. Ad hoc signing remains for development. Follow [Apple’s notarization guidance](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
-3. Keep the Linux tarball for first installs. Sign the checksum list and publish verification instructions with the release key fingerprint in a separate trusted location. Include `bin/archivist`, `bin/ipfs`, resources and licenses in the managed install and full `.tar.zst` update. Write Rune’s `install.json` receipt during installation. Verify the installer copies Kubo and preserves executable permissions. Keep install and profile paths disjoint, including custom `ARCHIVIST_HOME` paths.
-4. Use Rune’s schema 1 manifest tools in a protected signing job. Sign each final target with an Ed25519 key held separately from the hosting credentials. Bind app, artifact, channel, increasing release sequence, version, platform, byte length and SHA-256. Embed the verification key in the app. Plan key rotation through a release trusted by the previous key.
-5. Upload immutable artifacts first. Fetch and verify all six archives and signed metadata from the destination. Serialize promotion and reject a stale build before atomically replacing the stable index last. A failed build leaves the last working index available.
+### Packages and verification
 
 | Workflow build | Rune update target | Update payload |
 | --- | --- | --- |
@@ -51,17 +43,21 @@ The conventional macOS option is [Sparkle](https://sparkle-project.org/documenta
 | `linux-arm64` | `linux-arm64-zst` | tar.zst |
 | `linux-amd64` | `linux-x64-zst` | tar.zst |
 
-Accept only newer stable versions and enforce Rune’s persisted sequence checks. Use the exact HTTPS origin embedded in the app. Reject redirects. Rune’s [target signatures](https://github.com/anomalyco/rune/blob/79f486732d8f0e331b8d553b360a0a2c7720dbeb/crates/rune-update/src/trust.rs) exclude notes, URLs and the required flag. Render bounded plain text and keep restart policy local. Verify the staged package, architecture and version before replacement. On macOS also check the expected signing team and bundle identifier.
+macOS uses the same ZIP for installation and updates. Linux first installs use a `.tar.gz`. The installer writes an `install.json` receipt that Rune carries forward when replacing the managed directory with a `.tar.zst` update. Both managed layouts include the app, Kubo, resources and licenses. The installation and data directories must stay separate, including custom `ARCHIVIST_HOME` paths.
+
+The Worker verifies the Ed25519 signature over `SHA256SUMS` with its configured public key and matches the exact stable feed bytes against the signed digest. The app independently verifies [Rune’s target signatures](https://github.com/anomalyco/rune/blob/79f486732d8f0e331b8d553b360a0a2c7720dbeb/crates/rune-update/src/trust.rs) with the key embedded at build time. They bind the app, artifact, channel, sequence, version, platform, byte length and SHA-256. The app also checks the exact target URL, limits notes to 1,000 characters of plain text and keeps restart consent local.
+
+A candidate must be a newer stable version with a higher sequence than the installed build and pass Rune’s persisted sequence checks. The workflow run number is the release sequence. Before replacement, verify the staged package, architecture and version. macOS also checks the signing team and bundle identifier. A planned [key rotation](release.md#key-rotation) requires a transition that installed copies can authenticate.
 
 ## Safe restart and recovery
 
 - **Before quitting**, check disk space, outstanding scans, imports, exports, pin writes and unsaved settings. Defer if another profile is running from the same installation. Block new work during handoff. Route the update through Rune’s quit consent and [Archivist shutdown](../src/app.rs). Wait for the old process and profile lock to clear before the replacement accesses the library. Stop only the app-owned daemon.
 - **At launch**, verify the catalog, resolved files, library ownership tag and expected Kubo peer identity before resuming reconciliation. Preserve the active profile, pins, inline data, login settings and external node configuration. An unavailable external node must not block startup.
 - **For the first release**, allow only backward-compatible SQLite, serialized catalog and Kubo formats. Keep [Kubo’s automatic migrations disabled](../src/kubo.rs). A format change needs its own tested migration and recovery path with a [WAL-safe SQLite backup](https://www.sqlite.org/backup.html) and an offline repository backup where applicable.
-- **On failure**, keep the existing version on verification or staging errors. Restore the previous app and bundled Kubo together on failed startup. Stop retry loops and offer manual recovery. For a bad published release, withdraw the offer and issue a corrected higher version and sequence. Never silently downgrade a profile.
+- **On failure**, keep the existing version on verification or staging errors. Restore the previous app and bundled Kubo together on failed startup. Stop retry loops and offer manual recovery. For a bad public release, follow [release recovery](release.md#retry-and-recovery) and issue a corrected higher version and sequence. Never silently downgrade a profile.
 
 ## Rollout
 
 Start with two private test releases and throwaway profiles. Test all four targets, including interrupted downloads, bad signatures, stale feeds, wrong architecture, a busy pin batch, insufficient space, failed relaunch and successful rollback. Confirm the same library, peer ID, pinned contents and desktop launcher survive the upgrade.
 
-Keep public distribution disabled during these tests. The first promotion requires a chosen hostname, protected signing credentials, an approved release tag and an explicit decision to make the binaries public.
+Use a disposable key and private HTTPS host for [upgrade rehearsals](release.md#rehearse-an-upgrade-privately). After publication, confirm that the stable alias, all four installer links and older official clients agree on the new version.
