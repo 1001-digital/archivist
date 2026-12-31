@@ -331,8 +331,8 @@ fn field(
         "search-input" => "Search term",
         "token-ids" => "Token IDs or ranges",
         "external" => "Additional Kubo API · Optional",
-        "rpc" => "Ethereum mainnet RPC",
-        "api" => "EVM.NOW discovery API key · Optional",
+        "rpc" => "Ethereum mainnet RPC · Optional",
+        "api" => "EVM.NOW discovery key · Optional",
         _ => hint,
     };
     let error = s

@@ -1,6 +1,11 @@
 use super::*;
 
 pub(super) fn account_form(s: &State, p: Style, key: &str) -> El {
+    let privacy = if s.lib.settings.rpc.is_empty() {
+        "EVM.NOW receives account lookups directly. Archivist relays RPC calls to EVM.NOW, with PublicNode as a fallback."
+    } else {
+        "EVM.NOW and your RPC provider receive address lookups."
+    };
     col()
         .w_full()
         .gap(10.)
@@ -23,6 +28,7 @@ pub(super) fn account_form(s: &State, p: Style, key: &str) -> El {
             .wrap()
             .w_full(),
         )
+        .child(p.label(privacy, 13., 400., p.muted).wrap().w_full())
 }
 
 fn welcome(s: &State, p: Style) -> El {

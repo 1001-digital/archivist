@@ -1,9 +1,13 @@
 //! Single JSON-RPC requests. Providers may throttle reads even on an archive node.
-use super::{Chain, check, hash};
+use super::{Chain, check, hash, wait_until};
 use anyhow::{Context, Result, bail, ensure};
 use ethabi::{ParamType, Token};
 use serde_json::{Value, json};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+
+const SHARED_RPC: &str = "https://archivist.1001.digital/evm/rpc";
+const PUBLIC_RPC: &str = "https://ethereum-rpc.publicnode.com";
 
 #[derive(Debug)]
 pub(super) enum RpcError {
@@ -24,31 +28,30 @@ type Call<'a> = (&'a str, &'static str, String);
 const MULTICALL: &str = "0xca11bde05977b3631167028862be2a173976ca11";
 
 impl Chain {
-    fn wait_until(&self, deadline: Instant) -> Result<()> {
-        loop {
-            check(&self.stop)?;
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Ok(());
-            }
-            std::thread::sleep(remaining.min(Duration::from_millis(100)));
-        }
-    }
-
     pub(super) fn rpc(&self, method: &str, params: Value) -> Result<Value> {
         let request = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
-        for attempt in 0..=4 {
+        let mut attempt = 0;
+        loop {
             check(&self.stop)?;
             // After a throttle, pace the rest of this lookup, including ownership and metadata.
             let next = *self.next_request.lock().unwrap();
             if let Some(next) = next {
-                self.wait_until(next)?;
+                wait_until(next, &self.stop)?;
                 *self.next_request.lock().unwrap() =
                     Some(Instant::now() + Duration::from_millis(550));
             }
+            // Only a blank setting opts into the shared relay and its per-lookup fallback.
+            let shared = self.url.is_empty() && !self.using_public_rpc.load(Ordering::Relaxed);
+            let url = if shared {
+                SHARED_RPC
+            } else if self.url.is_empty() {
+                PUBLIC_RPC
+            } else {
+                &self.url
+            };
             let mut res = match self
                 .agent
-                .post(&self.url)
+                .post(url)
                 .config()
                 .http_status_as_error(false)
                 .build()
@@ -56,6 +59,17 @@ impl Chain {
             {
                 Ok(res) => res,
                 Err(ureq::Error::Timeout(_)) if method == "eth_getLogs" => bail!(RpcError::Range),
+                Err(
+                    ureq::Error::Io(_)
+                    | ureq::Error::Timeout(_)
+                    | ureq::Error::HostNotFound
+                    | ureq::Error::ConnectionFailed
+                    | ureq::Error::Tls(_)
+                    | ureq::Error::Rustls(_),
+                ) if shared => {
+                    self.using_public_rpc.store(true, Ordering::Relaxed);
+                    continue;
+                }
                 Err(_) => bail!(RpcError::Provider(
                     "Ethereum RPC request failed. Check Settings.".into()
                 )),
@@ -66,11 +80,6 @@ impl Chain {
                 .get("retry-after")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.parse::<u64>().ok());
-            if matches!(status, 401 | 403) {
-                bail!(RpcError::Provider(format!(
-                    "Ethereum RPC denied access (HTTP {status}). Check your key and quota."
-                )));
-            }
             if method == "eth_getLogs" && matches!(status, 413 | 504) {
                 bail!(RpcError::Range);
             }
@@ -95,6 +104,15 @@ impl Chain {
                 ]
                 .iter()
                 .any(|s| message.contains(s));
+            if shared && !throttled && matches!(status, 401 | 403 | 404 | 502..=504) {
+                self.using_public_rpc.store(true, Ordering::Relaxed);
+                continue;
+            }
+            if matches!(status, 401 | 403) {
+                bail!(RpcError::Provider(format!(
+                    "Ethereum RPC denied access (HTTP {status}). Check your key and quota."
+                )));
+            }
             if throttled || matches!(status, 502..=504) {
                 if attempt == 4 || after.is_some_and(|s| s > 30) {
                     let reason = if throttled {
@@ -107,6 +125,7 @@ impl Chain {
                 let delay = Duration::from_millis(600 << attempt)
                     .max(Duration::from_secs(after.unwrap_or(0)));
                 *self.next_request.lock().unwrap() = Some(Instant::now() + delay);
+                attempt += 1;
                 continue;
             }
             if method == "eth_getLogs"
@@ -157,7 +176,6 @@ impl Chain {
                 .map(Value::take)
                 .ok_or_else(|| RpcError::Provider("Missing Ethereum RPC result".into()).into());
         }
-        unreachable!()
     }
 
     // One read-only eth_call on mainnet, including on gateways without JSON-RPC batches.

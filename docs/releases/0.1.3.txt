@@ -1,0 +1,7 @@
+Archivist 0.1.3
+
+Archivist now uses EVM.NOW for Ethereum reads and collection discovery by default. The Archivist relay forwards these requests to EVM.NOW. If the shared RPC is unavailable, Archivist can fall back to PublicNode. Account lookups still go directly to EVM.NOW.
+
+Open Settings → Ethereum connections to use your own EVM.NOW RPC key or mainnet URL. Archivist keeps existing custom endpoints. The previous PublicNode default switches to the shared service. To keep using PublicNode directly, enter https://ethereum-rpc.publicnode.com and save.
+
+You can also supply a separate collection discovery key for this session. Clear either field to restore its default.

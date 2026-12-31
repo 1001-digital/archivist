@@ -57,6 +57,26 @@ pub enum Panel {
     DropCollection,
     Artwork,
 }
+
+fn rpc_override(input: &str) -> Option<String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Some(String::new());
+    }
+    if let Some(key) = input.strip_prefix("evmnow_") {
+        return (key.len() == 32
+            && key
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')))
+        .then(|| format!("https://rpc.evm.now/k/{input}"));
+    }
+    let url = url::Url::parse(input).ok()?;
+    (url.scheme() == "https"
+        || url.scheme() == "http"
+            && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+    .then(|| input.to_owned())
+}
+
 #[derive(Clone, Default)]
 pub struct Review {
     pub page: usize,
@@ -358,20 +378,21 @@ impl State {
         self.file_rows.take();
         self.persist(true);
     }
-    fn persist(&mut self, reconcile: bool) {
+    fn persist(&mut self, reconcile: bool) -> bool {
         if self.headless {
-            return;
+            return true;
         }
-        match self.db.save(&self.lib) {
-            Ok(()) if reconcile => self.retry(),
-            Ok(()) => {}
-            Err(e) => {
-                self.notice = e.to_string();
-                if let Ok(saved) = self.db.load() {
-                    self.lib = saved
-                }
+        if let Err(e) = self.db.save(&self.lib) {
+            self.notice = e.to_string();
+            if let Ok(saved) = self.db.load() {
+                self.lib = saved
             }
+            return false;
         }
+        if reconcile {
+            self.retry();
+        }
+        true
     }
     pub fn setup(&mut self, w: Waker) {
         let cache = ImageCache::new(w);
@@ -607,6 +628,7 @@ impl State {
         self.notice.clear()
     }
     pub fn settings(&mut self) {
+        self.notice.clear();
         self.field_error = None;
         let ext = self.external.text.trim();
         if !ext.is_empty()
@@ -615,19 +637,25 @@ impl State {
             self.field_error = Some(("external", e.to_string()));
             return;
         }
-        let rpc = self.rpc.text.trim();
-        if !url::Url::parse(rpc).is_ok_and(|url| {
-            url.scheme() == "https"
-                || url.scheme() == "http"
-                    && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
-        }) {
-            self.field_error = Some(("rpc", "Use HTTPS or a local Ethereum RPC URL.".into()));
+        let Some(rpc) = rpc_override(&self.rpc.text) else {
+            self.field_error = Some((
+                "rpc",
+                "Use an HTTPS or local RPC URL, an EVM.NOW RPC key, or leave this blank.".into(),
+            ));
+            return;
+        };
+        let previous = self.lib.settings.clone();
+        self.lib.settings.rpc = rpc;
+        self.lib.settings.external = ext.into();
+        if !self.persist(false) {
+            self.lib.settings = previous;
             return;
         }
         self.key_value = self.api.text.trim().to_owned();
-        self.lib.settings.rpc = rpc.into();
-        self.lib.settings.external = ext.into();
-        self.save();
+        self.file_rows.take();
+        if !self.headless {
+            self.retry();
+        }
         self.panel = Panel::None;
     }
     pub fn cancel_scan(&mut self) {

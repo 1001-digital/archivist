@@ -208,27 +208,35 @@ fn settings(s: &State, p: Style) -> El {
             p,
         ))
         .child(rule(p))
-        .child(p.label("Account discovery", 16., 600., p.fg))
+        .child(p.label("Ethereum connections", 16., 600., p.fg))
+        .child(caption(
+            "By default, Archivist relays RPC calls and collection lookups to EVM.NOW. PublicNode is the backup for RPC.",
+            p,
+        ))
         .child(field(
             s,
             p,
             &s.rpc,
             "rpc",
-            "HTTPS endpoint",
+            "EVM.NOW by default",
             |s| &mut s.rpc,
             save_connections,
+        ))
+        .child(caption(
+            "Paste a custom URL or an EVM.NOW RPC key. Archivist saves the full URL locally, including credentials.",
+            p,
         ))
         .child(field(
             s,
             p,
             &s.api,
             "api",
-            "This session only",
+            "EVM.NOW by default",
             |s| &mut s.api,
             save_connections,
         ))
         .child(caption(
-            "EVM.NOW and your RPC provider receive address lookups.",
+            "Your key goes directly to EVM.NOW for collection lookups during this session only.",
             p,
         ))
         .child(utilities.gap(12.))
@@ -1494,7 +1502,6 @@ pub(super) fn panel(
         }
         s.reset_results()
     };
-    let privacy = "Archivist looks up public holdings via EVM.NOW and your Ethereum RPC. Artwork hosts may see your IP address.";
     let (title, content) = match s.panel {
         Panel::Search => (
             "Search library",
@@ -1514,7 +1521,7 @@ pub(super) fn panel(
             "Add account",
             stack()
                 .child(collections::account_form(s, p, "address"))
-                .child(caption(privacy, p)),
+                .child(caption("Artwork hosts may see your IP address.", p)),
         ),
         Panel::Artwork => ("Artwork options", viewer::options(s, p)),
         Panel::Collection => ("Collection options", collection_options(s, p)),

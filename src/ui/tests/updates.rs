@@ -84,6 +84,8 @@ fn restart_waits_for_work_and_connection_edits_then_requires_a_new_click() {
     rt.update(|s, _| {
         s.updates.status = Status::Ready;
         s.updates.version = "1.2.0".into();
+        s.lib.settings.rpc.clear();
+        s.key_value.clear();
         s.scan = Some(Default::default());
         s.progress = "Checking ownership…".into();
     });
@@ -97,7 +99,19 @@ fn restart_waits_for_work_and_connection_edits_then_requires_a_new_click() {
     });
     rt.frame(0.);
     assert!(disabled(&rt, "update-restart"));
-    rt.update(|s, _| s.external.clear());
+    rt.update(|s, _| {
+        s.external.clear();
+        s.rpc = TextEdit::new("https://rpc.example.org").secure();
+    });
+    rt.frame(0.);
+    assert!(disabled(&rt, "update-restart"));
+    rt.update(|s, _| {
+        s.rpc = TextEdit::new(&s.lib.settings.rpc).secure();
+        s.api = TextEdit::new("unsaved discovery key").secure();
+    });
+    rt.frame(0.);
+    assert!(disabled(&rt, "update-restart"));
+    rt.update(|s, _| s.api = TextEdit::new(&s.key_value).secure());
     rt.frame(0.);
     assert!(!disabled(&rt, "update-restart"));
     assert!(rt.presented("update-blocker").is_none());

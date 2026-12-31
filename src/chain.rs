@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use sha3::{Digest, Keccak256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 const CHECKS: &str = "0x036721e5a769cc48b3189efbb9cce4471e8a48b1";
 const ENS_REGISTRAR: &str = "0x57f1887a8bf19b14fc0df6fd9b2acc9af147ea85";
@@ -162,26 +163,40 @@ impl Work {
     }
 }
 pub struct Chain {
-    pub url: String,
-    pub api: String,
+    url: String,
+    api: String,
+    using_public_rpc: AtomicBool,
     agent: ureq::Agent,
     pub archive: Option<std::path::PathBuf>,
     use_index: bool,
     indexed_names: std::sync::Mutex<HashMap<String, String>>,
     indexed_uris: std::sync::Mutex<HashMap<(String, String), String>>,
     pub stop: std::sync::Arc<AtomicBool>,
-    next_request: std::sync::Mutex<Option<std::time::Instant>>,
+    next_request: std::sync::Mutex<Option<Instant>>,
     flagged: std::sync::Mutex<HashSet<(String, String)>>,
 }
 pub fn check(stop: &AtomicBool) -> Result<()> {
     ensure!(!stop.load(Ordering::Relaxed), "Scan cancelled");
     Ok(())
 }
+
+fn wait_until(deadline: Instant, stop: &AtomicBool) -> Result<()> {
+    loop {
+        check(stop)?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(100)));
+    }
+}
+
 impl Chain {
     pub fn new(url: String, api: String) -> Self {
         Self {
-            url,
-            api,
+            url: url.trim().to_owned(),
+            api: api.trim().to_owned(),
+            using_public_rpc: AtomicBool::new(false),
             agent: kubo::client(35),
             archive: None,
             use_index: true,
@@ -623,6 +638,55 @@ impl Chain {
         }
         self.logs(addr, owner, multi, stop, report)
     }
+    fn index_page(
+        &self,
+        addr: &str,
+        owner: bool,
+        cursor: &str,
+        stop: &AtomicBool,
+    ) -> Result<Value> {
+        ensure!(address(addr), "Invalid address");
+        for attempt in 0..=4 {
+            check(stop)?;
+            let mut req = if owner {
+                self.agent
+                    .get(format!("https://api.evm.now/address/{addr}/owned-tokens"))
+                    .query("pageSize", "100")
+            } else if self.api.is_empty() {
+                self.agent
+                    .get(format!("https://archivist.1001.digital/evm/tokens/{addr}"))
+            } else {
+                self.agent
+                    .get(format!("https://api.evm.now/tokens/{addr}"))
+                    .header("x-api-key", &self.api)
+            };
+            if !cursor.is_empty() {
+                req = req.query("cursor", cursor)
+            }
+            let mut res = req.config().http_status_as_error(false).build().call()?;
+            let status = res.status().as_u16();
+            if status == 200 {
+                return Ok(res.body_mut().with_config().limit(32 << 20).read_json()?);
+            }
+            if owner || attempt == 4 || !matches!(status, 429 | 503) {
+                break;
+            }
+            let after = res
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok());
+            // An unconfigured collection relay returns 503 without Retry-After.
+            if (status == 503 && after.is_none()) || after.is_some_and(|s| s > 30) {
+                break;
+            }
+            drop(res);
+            let delay =
+                Duration::from_millis(600 << attempt).max(Duration::from_secs(after.unwrap_or(0)));
+            wait_until(Instant::now() + delay, stop)?;
+        }
+        anyhow::bail!("EVM.NOW index unavailable")
+    }
     fn index(
         &self,
         addr: &str,
@@ -630,32 +694,11 @@ impl Chain {
         multi: bool,
         stop: &AtomicBool,
     ) -> Result<Vec<TokenId>> {
-        let endpoint = if owner {
-            format!("address/{addr}/owned-tokens")
-        } else {
-            format!("tokens/{addr}")
-        };
         let mut out = BTreeSet::new();
         let mut cursor = String::new();
         let mut visited = HashSet::new();
         loop {
-            check(stop)?;
-            let mut req = self.agent.get(format!("https://api.evm.now/{endpoint}"));
-            if !self.api.is_empty() {
-                req = req.header("x-api-key", &self.api);
-            }
-            if owner {
-                req = req.query("pageSize", "100");
-            }
-            if !cursor.is_empty() {
-                req = req.query("cursor", &cursor)
-            }
-            let mut page: Value = req
-                .call()?
-                .body_mut()
-                .with_config()
-                .limit(32 << 20)
-                .read_json()?;
+            let mut page = self.index_page(addr, owner, &cursor, stop)?;
             if page["data"].is_object() {
                 page = page["data"].take()
             }
@@ -1337,6 +1380,228 @@ mod tests {
 
     fn mock_rpc(handler: impl Fn(Value) -> Value + Send + 'static) -> Chain {
         mock_http(move |req| (200, json!({"id":1,"jsonrpc":"2.0","result":handler(req)})))
+    }
+
+    // Intercept the final URLs and headers without contacting any provider.
+    fn routed_chain(
+        url: &str,
+        key: &str,
+        reply: impl Fn(usize, ureq::http::Request<ureq::SendBody>) -> Result<(u16, Value), ureq::Error>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Chain {
+        let mut chain = Chain::new(url.into(), key.into());
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        chain.agent = ureq::Agent::config_builder()
+            .middleware(
+                move |request: ureq::http::Request<ureq::SendBody>,
+                      _: ureq::middleware::MiddlewareNext| {
+                    let (status, body) = reply(calls.fetch_add(1, Ordering::Relaxed), request)?;
+                    Ok(ureq::http::Response::builder()
+                        .status(status)
+                        .body(ureq::Body::builder().data(body.to_string()))?)
+                },
+            )
+            .build()
+            .into();
+        chain
+    }
+
+    #[test]
+    fn rpc_and_discovery_settings_route_independently() {
+        for rpc in [" ", "https://rpc.example/private"] {
+            for key in [" ", "personal"] {
+                let chain = routed_chain(rpc, key, move |n, req| {
+                    let keyed = key == "personal" && matches!(n, 1 | 2);
+                    assert_eq!(
+                        req.headers().get("x-api-key").map(|v| v.to_str().unwrap()),
+                        keyed.then_some(key)
+                    );
+                    match n {
+                        0 => {
+                            assert_eq!(req.method(), "POST");
+                            assert_eq!(
+                                req.uri(),
+                                if rpc == " " {
+                                    "https://archivist.1001.digital/evm/rpc"
+                                } else {
+                                    rpc
+                                }
+                            );
+                            Ok((200, json!({"result":"0x1"})))
+                        }
+                        1 | 2 => {
+                            let host = if keyed {
+                                "https://api.evm.now"
+                            } else {
+                                "https://archivist.1001.digital/evm"
+                            };
+                            let query = if n == 1 { "" } else { "?cursor=42" };
+                            assert_eq!(
+                                req.uri().to_string(),
+                                format!("{host}/tokens/{CONTRACT}{query}")
+                            );
+                            let cursor = (n == 1).then_some("42");
+                            Ok((
+                                200,
+                                json!({"status":"completed","tokens":[{"tokenId":n.to_string()}],"cursor":cursor}),
+                            ))
+                        }
+                        3 => {
+                            assert_eq!(
+                                req.uri().to_string(),
+                                format!(
+                                    "https://api.evm.now/address/{CONTRACT}/owned-tokens?pageSize=100"
+                                )
+                            );
+                            Ok((200, json!({"items":[]})))
+                        }
+                        _ => panic!("unexpected request"),
+                    }
+                });
+                chain.mainnet().unwrap();
+                assert_eq!(
+                    chain
+                        .index(CONTRACT, false, false, &chain.stop)
+                        .unwrap()
+                        .len(),
+                    2
+                );
+                assert!(
+                    chain
+                        .index(CONTRACT, true, false, &chain.stop)
+                        .unwrap()
+                        .is_empty()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn throttled_collection_retries_the_current_page() {
+        let mut chain = Chain::new(String::new(), String::new());
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        chain.agent = ureq::Agent::config_builder()
+            .middleware(
+                move |req: ureq::http::Request<ureq::SendBody>,
+                      _: ureq::middleware::MiddlewareNext| {
+                    let n = calls.fetch_add(1, Ordering::Relaxed);
+                    assert_eq!(req.uri().query(), (n > 0).then_some("cursor=42"));
+                    let mut response = ureq::http::Response::builder();
+                    let page = match n {
+                        0 => json!({"status":"done","tokens":[{"tokenId":"1"}],"cursor":"42"}),
+                        1 | 2 => {
+                            response = response
+                                .status(if n == 1 { 429 } else { 503 })
+                                .header("Retry-After", "1");
+                            Value::Null
+                        }
+                        3 => json!({"status":"done","tokens":[{"tokenId":"42"}]}),
+                        _ => panic!("unexpected retry"),
+                    };
+                    Ok(response.body(ureq::Body::builder().data(page.to_string()))?)
+                },
+            )
+            .build()
+            .into();
+        let started = Instant::now();
+        let tokens = chain.index(CONTRACT, false, false, &chain.stop).unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(2));
+        assert_eq!(
+            tokens.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["1", "42"]
+        );
+    }
+
+    #[test]
+    fn collection_retry_stops_on_cancellation_or_unconfigured_relay() {
+        let chain = routed_chain("", "", |n, _| {
+            assert_eq!(n, 0);
+            Ok((503, Value::Null))
+        });
+        assert!(chain.index(CONTRACT, false, false, &chain.stop).is_err());
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let cancelled = stop.clone();
+        let chain = routed_chain("", "", move |n, _| {
+            assert_eq!(n, 0);
+            cancelled.store(true, Ordering::Relaxed);
+            Ok((429, Value::Null))
+        });
+        let err = chain.index(CONTRACT, false, false, &stop).unwrap_err();
+        assert_eq!(err.to_string(), "Scan cancelled");
+    }
+
+    #[test]
+    fn unavailable_shared_rpc_switches_for_the_rest_of_the_lookup() {
+        for failure in [401, 403, 404, 502, 503, 504, 0] {
+            let chain = routed_chain("", "personal", move |n, req| {
+                assert!(!req.headers().contains_key("x-api-key"));
+                let uri = req.uri().to_string();
+                let rpc: Value = serde_json::from_reader(req.into_body().into_reader()).unwrap();
+                if n < 2 {
+                    assert_eq!(rpc["method"], "eth_getCode");
+                    assert_eq!(rpc["params"], json!([CONTRACT, "latest"]));
+                }
+                if n == 0 {
+                    assert_eq!(uri, "https://archivist.1001.digital/evm/rpc");
+                    if failure == 0 {
+                        return Err(ureq::Error::HostNotFound);
+                    }
+                    return Ok((failure, Value::Null));
+                }
+                assert_eq!(uri, "https://ethereum-rpc.publicnode.com/");
+                Ok((200, json!({"result":"0x1"})))
+            });
+            chain
+                .rpc("eth_getCode", json!([CONTRACT, "latest"]))
+                .unwrap();
+            chain.mainnet().unwrap();
+        }
+    }
+
+    #[test]
+    fn explicit_rpc_errors_never_switch_providers() {
+        for url in [
+            "https://rpc.example/private",
+            "https://archivist.1001.digital/evm/rpc",
+        ] {
+            let chain = routed_chain(url, "personal", move |n, req| {
+                assert_eq!(req.uri(), url);
+                assert!(!req.headers().contains_key("x-api-key"));
+                match n {
+                    0 => Ok((403, json!({"error":"private"}))),
+                    1 => Err(ureq::Error::ConnectionFailed),
+                    _ => panic!("unexpected retry"),
+                }
+            });
+            assert!(chain.mainnet().unwrap_err().to_string().contains("403"));
+            assert!(chain.mainnet().is_err());
+        }
+    }
+
+    #[test]
+    fn shared_rpc_preserves_throttling_and_log_range_errors() {
+        let chain = routed_chain("", "", |n, req| {
+            assert_eq!(req.uri(), "https://archivist.1001.digital/evm/rpc");
+            match n {
+                0 => Ok((429, Value::Null)),
+                1 => Ok((200, json!({"result":"0x1"}))),
+                2 => Ok((504, Value::Null)),
+                3 => Err(ureq::Error::Timeout(ureq::Timeout::Global)),
+                4 => Ok((200, json!({"error":{"code":-32005}}))),
+                5 => Ok((200, json!({"error":{"code":3}}))),
+                _ => panic!("unexpected retry"),
+            }
+        });
+        chain.mainnet().unwrap();
+        assert!(chain.next_request.lock().unwrap().take().is_some());
+        for _ in 0..3 {
+            let e = chain.rpc("eth_getLogs", json!([{}])).unwrap_err();
+            assert!(matches!(e.downcast_ref(), Some(RpcError::Range)));
+        }
+        let e = chain.rpc("eth_call", json!([])).unwrap_err();
+        assert_eq!(e.to_string(), "Contract call reverted");
     }
 
     fn mock_http(mut handler: impl FnMut(Value) -> (u16, Value) + Send + 'static) -> Chain {

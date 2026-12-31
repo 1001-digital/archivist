@@ -30,7 +30,11 @@ pub struct Entry {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
     pub theme: u8,
+    // Empty selects Archivist's built-in RPC. Older profiles stored the
+    // default URL itself, which can now also be an explicit user choice.
     pub rpc: String,
+    #[serde(default)]
+    rpc_migrated: bool,
     pub external: String,
     pub login: bool,
 }
@@ -38,8 +42,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: 0,
-            rpc: std::env::var("ETH_RPC_URL")
-                .unwrap_or_else(|_| "https://ethereum-rpc.publicnode.com".into()),
+            rpc: std::env::var("ETH_RPC_URL").unwrap_or_default(),
+            rpc_migrated: true,
             external: String::new(),
             login: false,
         }
@@ -190,7 +194,18 @@ impl Store {
         let raw: String = self
             .0
             .query_row("SELECT body FROM catalog WHERE id=1", [], |r| r.get(0))?;
-        Ok(serde_json::from_str(&raw)?)
+        let mut lib: Library = serde_json::from_str(&raw)?;
+        if !lib.settings.rpc_migrated {
+            const OLD_DEFAULT: &str = "https://ethereum-rpc.publicnode.com";
+            if lib.settings.rpc == OLD_DEFAULT
+                && std::env::var("ETH_RPC_URL").as_deref() != Ok(OLD_DEFAULT)
+            {
+                lib.settings.rpc.clear();
+            }
+            // Persist on the next save. Update preflight must remain read-only.
+            lib.settings.rpc_migrated = true;
+        }
+        Ok(lib)
     }
     pub fn save(&self, s: &Library) -> Result<()> {
         self.0.execute(

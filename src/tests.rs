@@ -8,6 +8,43 @@ use crate::{
 use std::sync::Arc;
 
 #[test]
+fn rpc_defaults_migrate_without_replacing_saved_overrides() -> anyhow::Result<()> {
+    const OLD: &str = "https://ethereum-rpc.publicnode.com";
+    let home = tempfile::tempdir()?;
+    let path = home.path().join("library.sqlite");
+    let db = Store::open(&path)?;
+    let lib = db.load()?;
+    let configured = std::env::var("ETH_RPC_URL").unwrap_or_default();
+    assert!(lib.settings.rpc == configured);
+
+    let mut legacy = serde_json::to_value(&lib)?;
+    let settings = legacy["settings"].as_object_mut().unwrap();
+    settings.remove("rpc_migrated");
+    for rpc in [
+        OLD,
+        "https://rpc.example.org/key",
+        "http://127.0.0.1:8545",
+        "https://ethereum-rpc.publicnode.com/",
+    ] {
+        legacy["settings"]["rpc"] = rpc.into();
+        db.0.execute("UPDATE catalog SET body=?1", [legacy.to_string()])?;
+        let expected = if rpc == OLD && configured != OLD {
+            ""
+        } else {
+            rpc
+        };
+        assert_eq!(Store::reopen(&path)?.1.settings.rpc, expected);
+        assert_eq!(db.load()?.settings.rpc, expected);
+    }
+
+    let mut current = db.load()?;
+    current.settings.rpc = OLD.into();
+    db.save(&current)?;
+    assert_eq!(Store::reopen(&path)?.1.settings.rpc, OLD);
+    Ok(())
+}
+
+#[test]
 fn tray_art_renders_at_both_display_scales() {
     let icon = crate::tray_icon().unwrap();
     assert_eq!(icon.template, cfg!(target_os = "macos"));

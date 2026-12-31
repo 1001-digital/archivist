@@ -822,6 +822,73 @@ fn settings_and_account_validation_target_the_editor() {
     rt.click("cancel");
     rt.click("settings");
     assert_eq!(rt.state.api.text, "session-value");
+    for bad in [
+        "http://rpc.example.org",
+        "evmnow_short",
+        "evmnow_0123456789abcdef0123456789abcde!",
+    ] {
+        rt.update(move |s, _| s.rpc = TextEdit::new(bad).secure());
+        rt.click("confirm");
+        assert_eq!(rt.state.field_error.as_ref().unwrap().0, "rpc");
+        assert_eq!(focused(&rt).as_deref(), Some("input"));
+    }
+}
+
+#[test]
+fn rpc_is_saved_locally_and_discovery_is_session_only() {
+    const KEY: &str = concat!("evmnow_", "0123456789abcdef0123456789abcd-_");
+    let mut rt = app();
+    assert!(rt.state.key_value == std::env::var("EVMNOW_API_KEY").unwrap_or_default());
+    rt.update(|s, _| {
+        s.lib = s.db.load().unwrap();
+        s.headless = false;
+        s.key_value = "prior-session".into();
+    });
+    rt.click("settings");
+    rt.update(|s, _| {
+        s.rpc = TextEdit::new(format!(" {KEY} ")).secure();
+        s.api = TextEdit::new(" new-session ").secure();
+    });
+    rt.click("confirm");
+    assert_eq!(rt.state.panel, Panel::None);
+    let saved = rt.state.db.load().unwrap();
+    assert_eq!(saved.settings.rpc, format!("https://rpc.evm.now/k/{KEY}"));
+    let raw: String = rt
+        .state
+        .db
+        .0
+        .query_row("SELECT body FROM catalog", [], |row| row.get(0))
+        .unwrap();
+    assert!(!raw.contains("new-session"));
+    rt.click("settings");
+    assert_eq!(rt.state.api.text, "new-session");
+    assert_eq!(rt.state.rpc.text, saved.settings.rpc);
+    let tree = rune::rune_json::to_string(&rt.accessibility_json()).unwrap();
+    assert!(!tree.contains(KEY) && !tree.contains("new-session"));
+
+    rt.update(|s, _| s.rpc.clear());
+    rt.click("confirm");
+    assert!(rt.state.db.load().unwrap().settings.rpc.is_empty());
+    assert_eq!(rt.state.key_value, "new-session");
+    rt.click("settings");
+    rt.update(|s, _| {
+        s.rpc = TextEdit::new("http://localhost:8545").secure();
+        s.api.clear();
+        s.db.0.execute_batch("PRAGMA query_only=ON").unwrap();
+    });
+    rt.click("confirm");
+    assert_eq!(rt.state.panel, Panel::Settings);
+    assert!(!rt.state.notice.is_empty());
+    assert!(rt.state.lib.settings.rpc.is_empty() && rt.state.api.text.is_empty());
+    assert_eq!(rt.state.key_value, "new-session");
+    rt.update(|s, _| s.db.0.execute_batch("PRAGMA query_only=OFF").unwrap());
+    rt.click("confirm");
+    assert_eq!(rt.state.panel, Panel::None);
+    assert!(rt.state.key_value.is_empty() && rt.state.notice.is_empty());
+    assert_eq!(
+        rt.state.db.load().unwrap().settings.rpc,
+        "http://localhost:8545"
+    );
 }
 
 #[test]

@@ -87,8 +87,10 @@ Use **Settings → Open data folder** to find `library.sqlite`, the `inline/` ca
 
 ## Network and coverage
 
-- Account discovery uses the paginated EVM.NOW index, with a fallback to transfer logs and ownership checks. Ethereum calls use the configured mainnet RPC, initially `https://ethereum-rpc.publicnode.com`. Providers may restrict historical queries. Index coverage, contract support, missing transfer events, unavailable hosts and peer availability can affect results. Account lookup supports simple ASCII `.eth` names with onchain address resolution. For NFTs held directly on the ENS .eth registrar, Archivist loads names and artwork from `metadata.ens.domains`.
-- EVM.NOW and your RPC provider receive lookup requests. Metadata and media hosts can see your IP address. IPFS peers may observe requests and retrieve pinned content. Account imports include unsolicited tokens. Treat artwork and links as untrusted.
+- Archivist queries EVM.NOW directly for account holdings. By default, the [Archivist relay](docs/ethereum.md) forwards collection lookups and read-only Ethereum calls to EVM.NOW. The relay can see your IP address and the public addresses or calls you look up. If the shared RPC is unavailable, Archivist can use PublicNode for that lookup. If the index is incomplete, Archivist can scan transfer logs and check ownership.
+- Under **Settings → Ethereum connections**, paste your own EVM.NOW RPC key or a mainnet RPC URL. Archivist saves the full URL locally. A separate EVM.NOW API key for collection discovery lasts for the session. Each override bypasses the relay for that service. Clear a field and save to restore its default.
+- Providers may restrict historical queries. Index coverage, contract support, missing transfer events, unavailable hosts and peer availability can affect results. Account lookup supports simple ASCII `.eth` names with onchain address resolution. For NFTs held directly on the ENS .eth registrar, Archivist loads names and artwork from `metadata.ens.domains`.
+- Metadata and media hosts can see your IP address. IPFS peers may observe requests and retrieve pinned content. Account imports include unsolicited tokens. Treat artwork and links as untrusted.
 - Web downloads use standard ports, validate each redirect and filter non-public socket addresses. Executable art runs in an ephemeral WebKit view on a private loopback origin.
 - Animations allow HTTPS from the start. Under **Playback**, **Isolated · No outside requests yet** describes activity observed in this session. The first detected external HTTPS request changes the hint to **Not isolated** without restarting playback. Other sites can see your IP address when contacted. Choose **Playback → Block HTTPS** to prevent external requests for the rest of the session. Manually changing permissions reloads the artwork. Still images and standalone HTML previews start with HTTPS blocked. Playback permissions are separate from discovery and fetching the primary media.
 - Metadata reads are limited to 8 MiB, thumbnails to 16 MiB and web playback to 128 MiB. On macOS, the app can also make previews from local IPFS PNGs up to 160 MiB and 64 megapixels, and MP4s up to 32 MiB. IPFS supports byte-range playback of large media. HTML and companion files are limited to 64 MiB each. Image, audio, video and WebGL support depend on the platform. Pure Wayland uses a separate GTK artwork window.
@@ -136,7 +138,7 @@ Ignored offline tests require Kubo and use temporary repositories. The separate 
 | `ARCHIVIST_KUBO` | Select a Kubo binary. |
 | `ARCHIVIST_OFFLINE` | Start bundled Kubo offline and disable update checks. Ethereum and web access are separate. |
 | `ARCHIVIST_WAYLAND` | Keep Wayland when XWayland is also available. |
-| `ETH_RPC_URL` | Set the initial mainnet endpoint for a new profile. |
-| `EVMNOW_API_KEY` | Supply an optional index key for the session. |
+| `ETH_RPC_URL` | Set the initial mainnet RPC URL for a new profile. Use the full endpoint URL here. |
+| `EVMNOW_API_KEY` | Supply a personal EVM.NOW collection API key for this session. |
 
 Rune is pinned in Cargo.toml. Notices for the bundled Lucide icons, model-viewer, Kubo and Rune are under `assets/`.
