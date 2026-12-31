@@ -63,7 +63,7 @@ if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$ent
 grep -Ex '\{"schema":1,"channel":"stable","installed_at":[0-9]+,"xdg_registered":true,"installed_icons":\[\]\}' "$root/install.json"
 test ! -e "$tmp/update/install.json"
 diff -r --exclude=install.json "$root" "$tmp/update"
-for notice in Archivist Rune Rust-dependencies kubo lucide model-viewer model-viewer-third-party; do
+for notice in Archivist Newsreader Rune Rust-dependencies kubo lucide model-viewer model-viewer-third-party; do
   test -s "$root/licenses/$notice.txt"
 done
 version=$(cat "$root/VERSION")

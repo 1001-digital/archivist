@@ -20,7 +20,7 @@ On Linux, extract the package and run `./install-for-me.sh` to install for your 
 
 ## Browse
 
-1. Enter an address or ENS name and choose **Browse**. Collections appear as the account is indexed. The status bar shows progress and lets you stop the scan. Use **+** to add another account.
+1. Enter an address or ENS name and choose **Browse**. On your first sync, choose **Skip to library** or press Escape to browse while Archivist keeps working. **Show progress** in the status bar brings the loader back. **Stop** cancels the scan. Use **+** to add another account.
 2. Choose a collection to open its gallery. The **Gallery** tab shows all visible works for the selected account. Use the magnifier to search by title, collection, token ID, contract or resolved CID.
 3. Open an artwork and use the arrows to step through the gallery. If a token includes both an image and an animation, you can switch between them. Use **Expand artwork** to fill the current window. Choose the inward arrows at the top right or press Escape to restore the details. **Detach artwork** opens a separate viewer that follows your gallery selection. The **…** beside the title opens artwork options, including the full contract and token ID. Select the **Playback** row to review network access.
 4. Use the account menu to switch accounts or see the complete archive. Refresh a saved account to update ownership and retry unavailable metadata. The archive retains previously saved works after a sale. Refresh checks the originally resolved address. Enter the ENS name again to resolve its current owner.

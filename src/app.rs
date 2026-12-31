@@ -13,6 +13,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 pub use collections::Stat;
+pub use refresh::{InitialSync, SyncStage};
 pub use retries::RetryScope;
 use rune::{AppHandle, Image, ImageCache, SharedWindowSpec, TextEdit, Tx, Waker, WindowHandle};
 use std::{
@@ -115,6 +116,9 @@ pub struct State {
     // Keep the animation and its poster's permissions separate while switching media.
     other_media_network: bool,
     pub importing: bool,
+    pub initial_sync: Option<InitialSync>,
+    pub sync_previews: Vec<String>,
+    initial_sync_id: u64,
     recovered: HashSet<String>,
     pub recovering: bool,
     pub collection_page: usize,
@@ -206,6 +210,9 @@ impl State {
             still: false,
             other_media_network: false,
             importing: false,
+            initial_sync: None,
+            sync_previews: vec![],
+            initial_sync_id: 0,
             recovered: HashSet::new(),
             recovering: false,
             thumbnails: None,
@@ -386,8 +393,11 @@ impl State {
         }
         if let Err(e) = self.db.save(&self.lib) {
             self.notice = e.to_string();
-            if let Ok(saved) = self.db.load() {
+            if let Ok(saved) = self.db.load_existing() {
                 self.lib = saved
+            }
+            if self.initial_sync.is_some() {
+                self.cancel_scan();
             }
             return false;
         }
@@ -665,6 +675,7 @@ impl State {
         self.panel = Panel::None;
     }
     pub fn cancel_scan(&mut self) {
+        self.clear_initial_sync();
         self.importing = false;
         if let Some(token) = self.scan.take() {
             token.store(true, Ordering::Release)
@@ -1508,6 +1519,11 @@ impl State {
         if let Some(c) = &self.cache {
             for (k, v) in self.data.drain() {
                 let img = v.decode(c);
+                // Snapshot time can advance faster than the fixture SVG decodes.
+                #[cfg(feature = "snapshots")]
+                if self.headless && self.initial_sync.is_some() {
+                    let _ = img.image.wait();
+                }
                 self.images.insert(k, img);
             }
         }

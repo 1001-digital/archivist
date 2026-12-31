@@ -1,6 +1,22 @@
 use super::*;
 
 const RECENT_SECONDS: i64 = 5 * 60;
+// Keep a few alternatives in case a cover can't be decoded.
+const PREVIEW_LIMIT: usize = 10;
+
+#[derive(Clone, Debug)]
+pub struct InitialSync {
+    pub title: String,
+    pub background: bool,
+    pub stage: SyncStage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncStage {
+    Finding,
+    Reading { done: usize, total: usize },
+    Ready { collections: usize, artworks: usize },
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -55,6 +71,165 @@ fn needs_metadata(
 }
 
 impl State {
+    pub fn initial_sync_visible(&self) -> bool {
+        self.initial_sync
+            .as_ref()
+            .is_some_and(|sync| !sync.background)
+    }
+
+    pub fn skip_initial_sync(&mut self) {
+        if let Some(sync) = &mut self.initial_sync {
+            if matches!(sync.stage, SyncStage::Ready { .. }) {
+                self.clear_initial_sync();
+            } else {
+                sync.background = true;
+            }
+        }
+    }
+
+    pub fn show_initial_sync(&mut self) {
+        if let Some(sync) = &mut self.initial_sync {
+            sync.background = false;
+        }
+    }
+
+    pub(super) fn clear_initial_sync(&mut self) {
+        self.initial_sync_id += 1;
+        self.initial_sync = None;
+        self.sync_previews.clear();
+    }
+
+    fn begin_account(&mut self, title: &str, refresh: bool) -> Arc<AtomicBool> {
+        self.panel = Panel::None;
+        self.notice.clear();
+        self.progress = format!("Looking up {}…", crate::ui::short(title));
+        self.importing = true;
+        self.unsupported.clear();
+        self.clear_initial_sync();
+        if !refresh
+            && self.lib.accounts.is_empty()
+            && self.lib.sources.is_empty()
+            && self.lib.items.is_empty()
+            && self.lib.removed.is_empty()
+            && self.snap.files.is_empty()
+            && self.snap.visible(&self.lib).is_empty()
+        {
+            // Choose the landing tab now. Once the user skips, leave their
+            // navigation alone even if discovery finishes on another tab.
+            self.query.clear();
+            self.goto(Tab::Collections);
+            self.initial_sync = Some(InitialSync {
+                title: title.into(),
+                background: false,
+                stage: SyncStage::Finding,
+            });
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.scan = Some(stop.clone());
+        stop
+    }
+
+    fn account_found(&mut self, addr: String, refresh: bool, total: usize) {
+        if let Some(sync) = &mut self.initial_sync {
+            if total > 0 {
+                sync.stage = SyncStage::Reading { done: 0, total };
+            }
+            // A background lookup may finish while another tab or dialog is open.
+            // Selecting the first account must not reset that navigation or search.
+            self.lib.active_account = addr;
+            self.input.clear();
+            self.save();
+            self.load_thumbs();
+        } else if !refresh || self.lib.active_account != addr {
+            self.select_account(addr);
+            self.input.clear();
+        } else {
+            self.persist(total > 0);
+            self.load_thumbs();
+        }
+    }
+
+    fn account_batch(&mut self, batch: Vec<Work>, done: usize, total: usize, reused: usize) {
+        self.progress = format!("Reused {reused} · Fetching {done} of {total}");
+        let mut candidates = Vec::new();
+        if let Some(sync) = &mut self.initial_sync {
+            sync.stage = SyncStage::Reading { done, total };
+            if self.sync_previews.len() < PREVIEW_LIMIT {
+                candidates.extend(
+                    batch
+                        .iter()
+                        .filter(|w| {
+                            w.spam.is_empty() && w.issue.is_empty() && !w.preview().is_empty()
+                        })
+                        .map(|w| w.preview().to_owned()),
+                );
+            }
+        }
+        self.merge_batch(batch);
+        // Only use thumbnails the library already requested. The loader must
+        // never contact an extra artwork host, even while running in the background.
+        for key in candidates {
+            if self.initial_sync.is_none() || self.sync_previews.len() >= PREVIEW_LIMIT {
+                break;
+            }
+            if (self.images.contains_key(&key)
+                || self.waiting.contains(&key)
+                || self.data.contains_key(&key))
+                && !self.sync_previews.contains(&key)
+            {
+                self.sync_previews.push(key);
+            }
+        }
+    }
+
+    fn finish_account(&mut self, result: Result<String>) {
+        self.importing = false;
+        self.scan = None;
+        self.progress.clear();
+        self.refresh_pending_player();
+        let notice = result.unwrap_or_else(|e| format!("{e:#}"));
+        if self.notice.is_empty() || self.initial_sync.is_some() && !notice.is_empty() {
+            self.notice = notice;
+        }
+        // Empty accounts, missing artwork and failures have a notice of their own.
+        let Some(sync) = self.initial_sync.as_mut() else {
+            return;
+        };
+        if sync.background || !self.notice.is_empty() || self.lib.items.is_empty() {
+            self.clear_initial_sync();
+            return;
+        }
+        let collections = self
+            .lib
+            .items
+            .iter()
+            .map(|e| e.work.contract())
+            .collect::<HashSet<_>>();
+        sync.stage = SyncStage::Ready {
+            collections: collections.len(),
+            artworks: self.lib.items.len(),
+        };
+        let id = self.initial_sync_id;
+        let h = self.h.clone();
+        if rune::task::spawn_after(
+            "initial-sync-ready",
+            Duration::from_millis(1200),
+            move || {
+                h.update_if(move |s, _| {
+                    if s.initial_sync_id != id {
+                        return false;
+                    }
+                    s.clear_initial_sync();
+                    true
+                });
+            },
+        )
+        .is_err()
+        {
+            self.clear_initial_sync();
+        }
+    }
+
     pub fn active_source(&self) -> Option<&Source> {
         self.lib
             .sources
@@ -133,13 +308,8 @@ impl State {
             self.notice = "Wait for the local IPFS node to start, then try again.".into();
             return;
         };
-        self.panel = Panel::None;
-        self.notice.clear();
-        self.progress = format!("Looking up {}…", crate::ui::short(&title));
-        self.importing = true;
-        self.unsupported.clear();
-        let stop = Arc::new(AtomicBool::new(false));
-        self.scan = Some(stop.clone());
+        let refresh = address.is_some();
+        let stop = self.begin_account(&title, refresh);
         let h = self.h.clone();
         let c = self.chain();
         let excluded = self.lib.removed.clone();
@@ -148,7 +318,6 @@ impl State {
             .and_then(|a| self.lib.account_checks.get(a))
             .cloned()
             .unwrap_or_default();
-        let refresh = address.is_some();
         thread::spawn(move || {
             let report = |msg: String| {
                 let cancel = stop.clone();
@@ -216,13 +385,7 @@ impl State {
                         check.checked_at = 0;
                     }
                     s.lib.add(cards, Some(source), owned);
-                    if !refresh || s.lib.active_account != addr {
-                        s.select_account(addr);
-                        s.input.clear();
-                    } else {
-                        s.persist(total > 0);
-                        s.load_thumbs();
-                    }
+                    s.account_found(addr, refresh, total);
                 });
                 let missing = if total == 0 {
                     0
@@ -245,8 +408,7 @@ impl State {
                             if cancel.load(Ordering::Acquire) {
                                 return;
                             }
-                            s.progress = format!("Reused {reused} · Fetching {done} of {total}");
-                            s.merge_batch(batch);
+                            s.account_batch(batch, done, total, reused);
                         });
                     })?
                 };
@@ -287,13 +449,7 @@ impl State {
                 if stop.load(Ordering::Acquire) {
                     return;
                 }
-                s.importing = false;
-                s.scan = None;
-                s.progress.clear();
-                s.refresh_pending_player();
-                if s.notice.is_empty() {
-                    s.notice = result.unwrap_or_else(|e| format!("{e:#}"));
-                }
+                s.finish_account(result);
             });
         });
     }
@@ -331,6 +487,199 @@ mod tests {
             },
         );
         lib
+    }
+
+    fn empty_profile() -> rune::Runtime<State> {
+        let db = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let lib = db.load().unwrap();
+        crate::tests::library_ui(db, lib)
+    }
+
+    #[test]
+    fn initial_sync_only_starts_for_an_accepted_first_import() {
+        let mut rt = empty_profile();
+        rt.update(|s, _| {
+            s.input = TextEdit::new("bad");
+            s.import_account();
+            assert!(s.field_error.is_some() && s.initial_sync.is_none());
+            s.input = TextEdit::new("test.eth");
+            s.import_account();
+            assert!(s.notice.contains("IPFS node") && s.initial_sync.is_none());
+            s.begin_account("test.eth", true);
+            assert!(s.initial_sync.is_none());
+            s.cancel_scan();
+            s.snap
+                .pins
+                .push([("existing".into(), String::new())].into());
+            s.begin_account("test.eth", false);
+            assert!(s.initial_sync.is_none());
+            s.cancel_scan();
+            s.snap.pins.clear();
+            s.lib = account();
+            s.begin_account("another.eth", false);
+            assert!(s.initial_sync.is_none());
+        });
+    }
+
+    #[test]
+    fn initial_sync_keeps_navigation_and_reuses_previews_without_extra_requests() {
+        let mut rt = empty_profile();
+        rt.update(|s, _| {
+            let stop = s.begin_account("test.eth", false);
+            assert_eq!(s.initial_sync.as_ref().unwrap().stage, SyncStage::Finding);
+            s.skip_initial_sync();
+            s.goto(Tab::Activity);
+            s.query = TextEdit::new("keep");
+            s.panel = Panel::Search;
+            s.account_found("owner".into(), false, 16);
+            assert!(s.tab == Tab::Activity && s.panel == Panel::Search);
+            assert_eq!(s.query.text, "keep");
+            assert_eq!(s.lib.active_account, "owner");
+            let (send, receive) = mpsc::channel();
+            s.thumbnails = Some(send);
+            s.node = Some(Node::local(String::new()));
+            let work = |i: usize| Work {
+                image: format!("image-{i}"),
+                fingerprint: i.to_string(),
+                ..Default::default()
+            };
+            let mut spam = work(0);
+            spam.spam = "spam".into();
+            for i in 0..15 {
+                if i != 2 {
+                    s.waiting.insert(format!("image-{i}"));
+                }
+            }
+            s.account_batch(vec![spam, work(1), work(1), work(2)], 4, 16, 0);
+            assert_eq!(s.sync_previews, ["image-1"]);
+            s.show_initial_sync();
+            assert_eq!(
+                s.initial_sync.as_ref().unwrap().stage,
+                SyncStage::Reading { done: 4, total: 16 }
+            );
+            s.skip_initial_sync();
+            s.account_batch((3..15).map(work).collect(), 16, 16, 0);
+            assert_eq!(s.sync_previews.len(), 10);
+            assert_eq!(s.sync_previews[0], "image-1");
+            assert!(receive.try_recv().is_err());
+            assert!(!stop.load(Ordering::Acquire));
+            s.finish_account(Ok(String::new()));
+            assert!(s.initial_sync.is_none() && s.sync_previews.is_empty());
+            assert!(!s.importing && s.scan.is_none() && s.tab == Tab::Activity);
+        });
+    }
+
+    #[test]
+    fn initial_sync_shows_the_collection_cover_when_its_thumbnail_arrives() {
+        let mut rt = empty_profile();
+        let (send, receive) = mpsc::channel();
+        rt.update(|s, _| {
+            s.setup(Arc::new(|| {}));
+            s.thumbnails = Some(send);
+            s.node = Some(Node::local(String::new()));
+            s.begin_account("test.eth", false);
+            s.lib = account();
+            let card = &mut s.lib.items[0].work;
+            let pending = Work::pending(card.token.as_ref().unwrap(), "Art");
+            let work = std::mem::replace(card, pending);
+            s.account_found("owner".into(), false, 1);
+            s.account_batch(vec![work], 1, 1, 0);
+        });
+        rt.frame(0.);
+        let key = receive.try_recv().unwrap().key;
+        assert!(rt.presented("sync-art-mark").is_some());
+        assert!(rt.presented("sync-art-front-image-0").is_none());
+        rt.update(|s, _| {
+            assert!(s.waiting.remove(&key));
+            let svg = include_bytes!("../../assets/icons/images.svg");
+            s.data.insert(
+                key.clone(),
+                crate::thumbnail::Preview::Encoded(svg.to_vec()),
+            );
+            s.decode();
+        });
+        rt.state.images[&key].image.wait().unwrap();
+        rt.frame(0.);
+        rt.frame(1.);
+        assert!(rt.presented("sync-art-front-image-0").unwrap().1 > 0.);
+        assert!(rt.presented("sync-art-mark").is_none());
+    }
+
+    #[test]
+    fn initial_sync_only_uses_regular_collection_covers_and_keeps_partial_failure_notices() {
+        let mut rt = empty_profile();
+        rt.update(|s, _| {
+            let (send, receive) = mpsc::channel();
+            s.thumbnails = Some(send);
+            s.node = Some(Node::local(String::new()));
+            let stop = s.begin_account("test.eth", false);
+            let first = account().items.remove(0).work;
+            let mut cover = first.clone();
+            cover.token.as_mut().unwrap().id = "2".into();
+            cover.image = "https://example.com/cover.png".into();
+            s.account_batch(vec![first, cover.clone()], 2, 3, 0);
+            assert_eq!(receive.try_recv().unwrap().key, cover.image);
+            assert!(receive.try_recv().is_err());
+            assert_eq!(s.sync_previews, [cover.image]);
+            s.finish_account(Ok("1 of 3 requests returned no media.".into()));
+            assert!(s.initial_sync.is_none() && s.sync_previews.is_empty());
+            assert!(s.notice.contains("no media") && !stop.load(Ordering::Acquire));
+        });
+    }
+
+    #[test]
+    fn initial_sync_preserves_notices_and_rolls_back_unsaved_cards() {
+        let mut rt = empty_profile();
+        rt.update(|s, _| {
+            s.begin_account("test.eth", false);
+            s.finish_account(Err(anyhow::anyhow!("Lookup failed")));
+            assert!(s.initial_sync.is_none() && s.notice == "Lookup failed");
+            s.begin_account("test.eth", false);
+            s.finish_account(Ok("No artwork".into()));
+            assert!(s.initial_sync.is_none() && s.notice == "No artwork");
+            let stop = s.begin_account("test.eth", false);
+            s.headless = false;
+            s.db.0.execute_batch("PRAGMA query_only=ON").unwrap();
+            s.lib = account();
+            s.account_found("owner".into(), false, 1);
+            assert!(stop.load(Ordering::Acquire));
+            assert!(s.initial_sync.is_none() && !s.importing && !s.notice.is_empty());
+            assert!(s.lib.items.is_empty() && s.lib.sources.is_empty());
+        });
+    }
+
+    #[test]
+    fn initial_sync_ready_expires_without_dismissing_a_new_lookup() {
+        let mut newer = empty_profile();
+        let mut current = empty_profile();
+        for rt in [&mut newer, &mut current] {
+            rt.update(|s, _| {
+                s.begin_account("test.eth", false);
+                s.lib = account();
+                s.finish_account(Ok(String::new()));
+                assert_eq!(
+                    s.initial_sync.as_ref().unwrap().stage,
+                    SyncStage::Ready {
+                        collections: 1,
+                        artworks: 1
+                    }
+                );
+                assert!(s.initial_sync_visible() && !s.importing && s.scan.is_none());
+            });
+        }
+        newer.update(|s, _| {
+            s.skip_initial_sync();
+            s.lib = Library::default();
+            s.begin_account("new.eth", false);
+        });
+        let start = std::time::Instant::now();
+        while current.state.initial_sync.is_some() && start.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(10));
+            current.frame(0.);
+            newer.frame(0.);
+        }
+        assert!(current.state.initial_sync.is_none());
+        assert_eq!(newer.state.initial_sync.as_ref().unwrap().title, "new.eth");
     }
 
     #[test]

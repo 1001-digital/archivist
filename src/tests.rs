@@ -1278,12 +1278,23 @@ fn example_metadata_browse_from_start_screen() {
     rt.frame(0.);
     rt.click("browse");
     assert!(rt.state.importing);
+    assert!(rt.state.initial_sync_visible());
+    let scan = rt.state.scan.clone().unwrap();
+    rt.click("skip-sync");
+    assert!(!rt.state.initial_sync_visible());
+    assert!(
+        rt.state
+            .scan
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(&scan, active))
+    );
     let start = std::time::Instant::now();
     while rt.state.importing && start.elapsed().as_secs() < 90 {
         std::thread::sleep(std::time::Duration::from_millis(50));
         rt.frame(0.);
     }
     assert!(!rt.state.importing, "{}", rt.state.progress);
+    assert!(rt.state.initial_sync.is_none());
     assert_eq!(rt.state.lib.active_account, account, "{}", rt.state.notice);
     let groups = rt.state.collections();
     assert!(!groups.is_empty());

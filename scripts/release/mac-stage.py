@@ -15,6 +15,7 @@ FILES = (
     "MacOS/archivist", "MacOS/ipfs",
     "Resources/VERSION", "Resources/Archivist.icns",
     "Resources/licenses/Archivist.txt", "Resources/licenses/Rust-dependencies.txt",
+    "Resources/licenses/Newsreader.txt",
     "Resources/licenses/model-viewer-third-party.txt",
     "Resources/licenses/Rune.txt", "Resources/licenses/model-viewer.txt",
     "Resources/licenses/lucide.txt", "Resources/licenses/kubo.txt",

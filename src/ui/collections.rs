@@ -80,6 +80,16 @@ fn welcome(s: &State, p: Style) -> El {
 
 pub(super) fn accounts(s: &State, p: Style) -> El {
     let account = s.active_source();
+    if let Some(sync) = &s.initial_sync
+        && matches!(sync.stage, crate::app::SyncStage::Finding)
+    {
+        return p
+            .label(short(&sync.title), 16., 600., p.fg)
+            .help(sync.title.clone())
+            .truncate()
+            .min_w(0.)
+            .shrink();
+    }
     let name = account.map_or_else(|| "All accounts".into(), |src| short(&src.title));
     let mut r = row().center_y().gap(8.).min_w(0.).shrink().child(
         press(
@@ -118,7 +128,8 @@ pub(super) fn accounts(s: &State, p: Style) -> El {
 }
 
 pub(super) fn is_welcome(s: &State) -> bool {
-    s.lib.sources.is_empty()
+    s.initial_sync.is_none()
+        && s.lib.sources.is_empty()
         && s.lib.items.iter().all(|e| e.work.token.is_none())
         && s.lib.removed.is_empty()
 }
@@ -162,6 +173,35 @@ pub(super) fn grid(s: &State, p: Style, width: f32) -> (El, String) {
         count(works, "artwork")
     );
     if total == 0 {
+        if s.initial_sync.is_some() && s.query.text.is_empty() && hidden == 0 {
+            return (
+                body.child(
+                    col()
+                        .w_full()
+                        .center()
+                        .grow(1.)
+                        .gap(12.)
+                        .child(s.icons.get("mark").map_or_else(el, |mark| {
+                            el().size(64., 64.)
+                                .pixels_fit(mark.pixels(), SurfaceFit::Fit)
+                        }))
+                        .child(p.label("Finding collections…", 22., 600., p.fg))
+                        .child(
+                            p.label(
+                                "Your collections will appear here as Archivist finds them.",
+                                14.,
+                                400.,
+                                p.muted,
+                            )
+                            .wrap()
+                            .w_full()
+                            .align(Align::Center),
+                        )
+                        .child(el().h(48.)),
+                ),
+                String::new(),
+            );
+        }
         let title = if s.importing {
             "Finding collections…"
         } else if !s.query.text.is_empty() {
@@ -226,7 +266,24 @@ pub(super) fn grid(s: &State, p: Style, width: f32) -> (El, String) {
                 .focus_ring(2., 2., p.k.c.border_focus)
                 .on_press(move |s: &mut State| s.open_collection(&contract))
                 .press_on_return()
-                .child(thumb(s, p, g.cover, size, true))
+                .child(
+                    if s.initial_sync.is_some()
+                        && !s.images.contains_key(g.cover)
+                        && let Some(mark) = s.icons.get("mark")
+                    {
+                        el().size(size, size)
+                            .fill(p.soft)
+                            .radius(4.)
+                            .center()
+                            .child(
+                                el().size(32., 32.)
+                                    .opacity(0.24)
+                                    .pixels_fit(mark.pixels(), SurfaceFit::Fit),
+                            )
+                    } else {
+                        thumb(s, p, g.cover, size, true)
+                    },
+                )
                 .child(
                     col()
                         .w_full()
