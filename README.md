@@ -45,9 +45,10 @@ In **Files**, select **Name** to reverse the sort order. Gallery keeps its own s
 
 ## Pin a local file or folder
 
-1. In **Files**, choose **Pin…** and then **Choose file…** or **Choose folder…**. You can do this without adding an Ethereum account.
-2. Check the selection before choosing **Pin file** or **Pin folder**. **Anyone with the content ID (CID) can retrieve the data over IPFS.** Folder contents include filenames and subfolders. Leave private data out.
-3. Archivist selects the imported item in **Files**. Open it to copy the CID. For a folder, use the copy button beside its name. Check **Activity** for pin and sync status or to remove a pin.
+1. Drag one or more files or folders into **Files**. You can also choose **Pin…** and then **Choose file…** or **Choose folder…**. Neither path requires an Ethereum account.
+2. Review the selection and confirm once for the whole batch. **IPFS is public.** Anyone with a content ID (CID) can download the data and keep copies after you unpin it. Folders include nested files and their names. Choose **Cancel** to dismiss a drop without adding anything to IPFS.
+3. Archivist adds each item as a separate pin at the top level, even when you drop it inside an open folder. **Stop** leaves completed items in place. If an import fails, fix the problem and retry the remaining items.
+4. Open an item in **Files** to copy its CID. For a folder, use the copy button beside its name. Check **Activity** for pin and sync status or to remove a pin.
 
 Each pin saves a snapshot on the bundled node and syncs to connected nodes. You can move or delete the original. Pin again after edits to save a new snapshot. Identical content reuses the same pin. Removing a pin leaves the original and any copies held by others intact.
 

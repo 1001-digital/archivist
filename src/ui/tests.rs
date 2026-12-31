@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::files::LocalPin;
 use crate::library::{Library, Source, Store};
 use rune::rune_json::Value;
 
@@ -253,7 +254,9 @@ fn local_pin_uses_native_pickers_and_waits_for_confirmation() {
     rt.click("choose-file");
     rt.resolve_file_dialog(Some(path.clone())).unwrap();
     rt.frame(0.);
-    assert_eq!(rt.state.local_pin, Some((path, false)));
+    let pin = rt.state.local_pin.as_ref().unwrap();
+    assert_eq!(pin.items, [(path, false)]);
+    assert!(!pin.dropped);
     assert!(rt.state.field_error.is_none() && rt.state.notice.is_empty());
     assert!(rt.state.scan.is_none());
     assert!(rt.presented("address").is_none());
@@ -271,7 +274,9 @@ fn local_pin_uses_native_pickers_and_waits_for_confirmation() {
     assert!(!rt.file_dialog_multiple());
     rt.resolve_file_dialog(Some("/tmp/art".into())).unwrap();
     rt.frame(0.);
-    assert_eq!(rt.state.local_pin, Some(("/tmp/art".into(), true)));
+    let pin = rt.state.local_pin.as_ref().unwrap();
+    assert_eq!(pin.items, [("/tmp/art".into(), true)]);
+    assert!(!pin.dropped);
     assert_eq!(
         find(&rt.accessibility_json(), "pin-local").unwrap()["name"],
         "Pin folder"
@@ -296,7 +301,10 @@ fn local_pin_ignores_stale_picker_answers_and_can_stop_an_import() {
     assert!(rt.state.local_pin.is_none());
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     rt.update(|s, _| {
-        s.local_pin = Some(("a".repeat(240).into(), true));
+        s.local_pin = Some(LocalPin {
+            items: vec![("a".repeat(240).into(), true)],
+            dropped: false,
+        });
         s.scan = Some(stop.clone());
         s.progress = "Adding folder to IPFS…".into();
     });
@@ -305,7 +313,7 @@ fn local_pin_ignores_stale_picker_answers_and_can_stop_an_import() {
     rt.frame(0.);
     let [_, y, _, h] = rt.presented("pin-disclosure").unwrap().0;
     let [_, top, _, height] = rt.presented("dialog-scroll").unwrap().0;
-    assert!(y >= top && y + h <= top + height);
+    assert!(y + h <= top && height > 0.);
     assert!(rt.presented("pin-local").is_none());
     assert!(rt.presented("choose-file").is_none());
     assert!(rt.presented("change-pin").is_none());
@@ -325,6 +333,70 @@ fn local_pin_ignores_stale_picker_answers_and_can_stop_an_import() {
         "{:?}",
         rt.overflow_warnings()
     );
+}
+
+#[test]
+fn local_pin_drop_lists_all_items_and_defaults_to_cancel() {
+    let mut rt = app();
+    rt.click("Files");
+    rt.set_viewport((720., 580.), 2.);
+    rt.set_chrome_insets(rune::ChromeInsets::new(84., 0., 56.));
+    rt.set_touch_controls(true);
+    rt.set_system_text_scale(2.);
+    rt.update(|s, _| {
+        s.panel = Panel::Pin;
+        s.local_pin = Some(LocalPin {
+            items: (0..20)
+                .map(|i| (format!("/tmp/Selection {i}").into(), i == 0))
+                .collect(),
+            dropped: true,
+        });
+    });
+    rt.frame(0.);
+    assert_eq!(focused(&rt).as_deref(), Some("change-pin"));
+    let tree = rt.accessibility_json();
+    assert_eq!(find(&tree, "change-pin").unwrap()["name"], "Cancel");
+    assert_eq!(find(&tree, "pin-local").unwrap()["name"], "Pin 20 items");
+    let disclosure = find(&tree, "pin-disclosure").unwrap()["name"]
+        .as_str()
+        .unwrap();
+    assert!(disclosure.contains("IPFS is public"));
+    assert!(disclosure.contains("after you unpin"));
+    assert!(disclosure.contains("nested files"));
+    assert!(rt.state.scan.is_none());
+    assert!(
+        rt.overflow_warnings().is_empty(),
+        "{:?}",
+        rt.overflow_warnings()
+    );
+    let warning = rt.presented("pin-disclosure").unwrap().0;
+    let [_, top, _, height] = rt.presented("dialog-scroll").unwrap().0;
+    assert!(warning[1] + warning[3] <= top && height > 0.);
+    assert!(top + height <= rt.presented("local-pin-actions").unwrap().0[1]);
+    assert_eq!(find(&tree, "pin-name-0").unwrap()["name"], "Selection 0");
+    key(&mut rt, Key::Tab);
+    assert_eq!(focused(&rt).as_deref(), Some("pin-local"));
+    focus(&mut rt, "dialog-scroll");
+    key(&mut rt, Key::End);
+    assert!(rt.scroll_offset_f64("dialog-scroll").unwrap().1 > 0.);
+    assert_eq!(rt.presented("pin-disclosure").unwrap().0, warning);
+    let tree = rt.accessibility_json();
+    assert_eq!(find(&tree, "pin-name-19").unwrap()["name"], "Selection 19");
+    key(&mut rt, Key::Tab);
+    assert_eq!(focused(&rt).as_deref(), Some("change-pin"));
+    rt.update(|s, _| s.notice = "Could not add these files. ".repeat(6));
+    rt.frame(0.);
+    let height = rt.presented("dialog-scroll").unwrap().0[3];
+    assert!(height >= rt.presented("pin-name-19").unwrap().0[3]);
+    assert!(
+        rt.overflow_warnings().is_empty(),
+        "{:?}",
+        rt.overflow_warnings()
+    );
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.panel, Panel::None);
+    assert!(rt.state.local_pin.is_none());
+    assert!(rt.state.tab == Tab::Files);
 }
 
 #[test]

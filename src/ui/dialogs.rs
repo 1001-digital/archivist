@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::files::LocalPin;
 use rune_kit_core::{Checkbox, SegmentedControl, Switch, headless::Dialog};
 
 const DIALOG_INSET: f32 = 16.;
@@ -1181,8 +1182,8 @@ fn manage_collections(s: &State, p: Style) -> El {
 }
 
 fn choose_local(s: &mut State, tx: &mut Tx, folder: bool) {
-    s.pin_picker += 1;
-    let request = s.pin_picker;
+    s.pin_request += 1;
+    let request = s.pin_request;
     let kind = if folder { "folder" } else { "file" };
     let options = FileDialogOptions {
         title: format!("Choose a {kind} to pin"),
@@ -1190,12 +1191,15 @@ fn choose_local(s: &mut State, tx: &mut Tx, folder: bool) {
         ..Default::default()
     };
     let selected = move |s: &mut State, result: FileDialogResult, tx: &mut Tx| {
-        if s.panel != Panel::Pin || s.pin_picker != request || s.scan.is_some() {
+        if s.panel != Panel::Pin || s.pin_request != request || s.scan.is_some() {
             return;
         }
         match result {
             Ok(Some(path)) => {
-                s.local_pin = Some((path, folder));
+                s.local_pin = Some(LocalPin {
+                    items: vec![(path, folder)],
+                    dropped: false,
+                });
                 s.field_error = None;
                 s.notice.clear();
                 tx.focus("change-pin", true);
@@ -1217,36 +1221,52 @@ fn choose_local(s: &mut State, tx: &mut Tx, folder: bool) {
     }
 }
 
-fn local_pin(s: &State, p: Style, path: &std::path::Path, folder: bool) -> El {
-    let name = path
-        .file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy();
-    let mut body = stack()
-        .child(
-            p.label(
-                "Anyone with the content ID (CID) can download this snapshot from IPFS.",
-                14.,
-                400.,
-                p.fg,
-            )
-            .key("pin-disclosure")
-            .w_full()
-            .wrap(),
-        )
-        .child(
-            p.label(name, 16., 600., p.fg)
-                .key("pin-name")
-                .help(path.display().to_string())
-                .selectable(true)
+fn local_pin(s: &State, p: Style, pin: &LocalPin) -> El {
+    let has_folder = pin.items.iter().any(|(_, folder)| *folder);
+    let mut warning = String::from(
+        "IPFS is public. Anyone with a CID can download files and keep copies after you unpin them.",
+    );
+    if has_folder {
+        warning.push_str(" This includes nested files and names.");
+    }
+    let mut items = col().w_full().gap(8.);
+    for (i, (path, folder)) in pin.items.iter().enumerate() {
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        let (symbol, kind) = if *folder {
+            ("folder", "Folder")
+        } else {
+            ("file", "File")
+        };
+        items = items.child(
+            row()
+                .key(format!("pin-item-{i}"))
                 .w_full()
-                .wrap_anywhere(),
-        )
-        .child(caption(
-            "Archivist syncs the snapshot to connected nodes. Later edits aren’t included.",
-            p,
-        ));
-    if folder {
+                .center_y()
+                .gap(8.)
+                .child(
+                    icon(s, symbol, p.k.text_size(16.).min(24.), p.muted)
+                        .role("img")
+                        .label(kind),
+                )
+                .child(
+                    p.label(name, 15., 500., p.fg)
+                        .key(format!("pin-name-{i}"))
+                        .help(path.display().to_string())
+                        .selectable(true)
+                        .grow(1.)
+                        .min_w(0.)
+                        .wrap_anywhere(),
+                ),
+        );
+    }
+    let mut body = stack().child(items).child(caption(
+        "Archivist syncs to connected nodes. Later edits aren’t included.",
+        p,
+    ));
+    if has_folder {
         body = body.child(caption(
             "Archivist skips names starting with a dot. Symlinks and special files block pinning.",
             p,
@@ -1268,26 +1288,49 @@ fn local_pin(s: &State, p: Style, path: &std::path::Path, folder: bool) -> El {
                 tx.focus("change-pin", true)
             }))
     } else {
-        let (label, picker) = if folder {
-            ("Pin folder", "choose-folder")
-        } else {
-            ("Pin file", "choose-file")
+        let label = match pin.items.as_slice() {
+            [(_, true)] => "Pin folder".to_owned(),
+            [(_, false)] => "Pin file".to_owned(),
+            items => format!("Pin {} items", items.len()),
         };
-        footer
-            .child(back_link(s, p, "change-pin", "Back", move |s, tx| {
+        let cancel = if pin.dropped {
+            btn(p, "change-pin", "Cancel", dismiss).autofocus()
+        } else {
+            let picker = if has_folder {
+                "choose-folder"
+            } else {
+                "choose-file"
+            };
+            back_link(s, p, "change-pin", "Back", move |s, tx| {
                 s.local_pin = None;
                 s.notice.clear();
                 tx.focus(picker, true)
-            }))
+            })
+        };
+        footer
+            .child(cancel)
             .child(gap())
-            .child(primary(p, "pin-local", label, |s, tx| {
+            .child(primary(p, "pin-local", &label, |s, tx| {
                 s.pin_local();
                 if s.scan.is_some() {
                     tx.focus("stop-pin", true)
                 }
             }))
     };
-    stack().child(dialog_scroll(body)).child(footer)
+    stack()
+        .child(
+            p.label(warning, 14., 400., p.fg)
+                .key("pin-disclosure")
+                .w_full()
+                .wrap(),
+        )
+        .child(
+            dialog_scroll(body)
+                .label("Selected items")
+                .focusable(true)
+                .focus_ring(2., 2., p.k.c.border_focus),
+        )
+        .child(footer)
 }
 
 fn pin(s: &State, p: Style) -> El {
@@ -1469,13 +1512,13 @@ pub(super) fn panel(
         Panel::Collection => ("Collection options", collection_options(s, p)),
         Panel::DropCollection => ("Remove collection?", drop_collection(s, p)),
         Panel::Pin => match &s.local_pin {
-            Some((path, folder)) => {
+            Some(selection) => {
                 let title = if s.scan.is_some() {
                     "Pinning to IPFS"
                 } else {
                     "Pin to IPFS?"
                 };
-                (title, local_pin(s, p, path, *folder))
+                (title, local_pin(s, p, selection))
             }
             None => ("Pin", pin(s, p)),
         },

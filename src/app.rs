@@ -127,8 +127,9 @@ pub struct State {
     pub theme: rune_kit_core::KitTheme,
     pub view_idx: Option<usize>,
     pub file: Option<File>,
-    pub local_pin: Option<(PathBuf, bool)>,
-    pub pin_picker: u64,
+    pub local_pin: Option<files::LocalPin>,
+    pub drop_hover: bool,
+    pub pin_request: u64,
     pub opening_folder: Option<String>,
     folders: Vec<(File, Vec<File>)>,
     pub icons: HashMap<&'static str, Image>,
@@ -213,7 +214,8 @@ impl State {
             view_idx: None,
             file: None,
             local_pin: None,
-            pin_picker: 0,
+            drop_hover: false,
+            pin_request: 0,
             opening_folder: None,
             folders: vec![],
             icons: HashMap::new(),
@@ -483,6 +485,8 @@ impl State {
         if p != Panel::HtmlNetwork {
             self.file_player = None;
         }
+        self.drop_hover = false;
+        self.pin_request += 1;
         self.local_pin = None;
         self.panel = p;
         self.notice.clear();
@@ -490,7 +494,6 @@ impl State {
             Panel::Pin | Panel::Account => {
                 if p == Panel::Pin {
                     self.opening_folder = None;
-                    self.pin_picker += 1;
                 }
                 self.scope = None;
                 self.input.clear();
@@ -523,6 +526,8 @@ impl State {
         self.broken_reason = None;
     }
     pub fn goto(&mut self, t: Tab) {
+        self.drop_hover = false;
+        self.pin_request += 1;
         self.field_error = None;
         self.sort_menu.close();
         if self.panel == Panel::Pin {

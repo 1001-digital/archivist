@@ -335,6 +335,114 @@ fn pin_local_from_files() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "uses the bundled offline Kubo"]
+fn dropped_items_wait_for_consent_and_retry_only_unfinished_pins() -> anyhow::Result<()> {
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+
+    fn wait_for(rt: &mut rune::Runtime<State>, ready: impl Fn(&State) -> bool) {
+        let start = Instant::now();
+        while !ready(&rt.state) {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{}",
+                rt.state.notice
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            rt.frame(0.);
+        }
+    }
+
+    let home = tempfile::tempdir()?;
+    let data = home.path().join("archive");
+    let daemon = Daemon::start(&data.join("kubo"), true)?;
+    let path = data.join("library.sqlite");
+    let db = Store::open(&path)?;
+    let lib = db.load()?;
+    let mut rt = library_ui(db, lib);
+    rt.update(|s, _| {
+        s.root = data;
+        s.node = Some(daemon.node.clone());
+        s.goto(Tab::Files);
+    });
+    rt.frame(0.);
+    let file = home.path().join("Notes.txt");
+    let folder = home.path().join("Prints");
+    let last = home.path().join("Labels.txt");
+    fs::create_dir(&folder)?;
+    fs::write(&file, "Notes")?;
+    fs::write(&last, "Labels")?;
+    fs::write(folder.join("edition.json"), "{}")?;
+    let objects = || {
+        daemon.node.rpc("repo/stat", &[], 4).unwrap()["NumObjects"]
+            .as_u64()
+            .unwrap()
+    };
+    let before = objects();
+    for cancel in [true, false] {
+        rt.drop_files(
+            vec![file.clone(), folder.clone(), file.clone(), last.clone()],
+            Some((400., 300.)),
+        );
+        wait_for(&mut rt, |s| s.local_pin.is_some());
+        let selection = rt.state.local_pin.as_ref().unwrap();
+        assert!(selection.dropped);
+        assert_eq!(
+            selection.items,
+            [
+                (file.clone(), false),
+                (folder.clone(), true),
+                (last.clone(), false)
+            ]
+        );
+        assert!(rt.state.scan.is_none());
+        assert!(rt.state.db.load()?.items.is_empty());
+        assert_eq!(objects(), before);
+        if cancel {
+            rt.click("change-pin");
+            assert_eq!(rt.state.panel, crate::Panel::None);
+            assert!(rt.state.local_pin.is_none());
+        }
+    }
+    // A folder may disappear between review and confirmation.
+    let moved = home.path().join("moved");
+    fs::rename(&folder, &moved)?;
+    rt.click("pin-local");
+    wait_for(&mut rt, |s| s.scan.is_none());
+    assert!(rt.state.notice.contains("Prints"), "{}", rt.state.notice);
+    assert_eq!(rt.state.db.load()?.items.len(), 1);
+    assert_eq!(
+        rt.state.local_pin.as_ref().unwrap().items,
+        [(folder.clone(), true), (last, false)]
+    );
+    fs::rename(&moved, &folder)?;
+    fs::remove_file(file)?;
+    rt.click("pin-local");
+    wait_for(&mut rt, |s| s.scan.is_none());
+    assert_eq!(rt.state.panel, crate::Panel::None, "{}", rt.state.notice);
+    let db = Store::open(&path)?;
+    let lib = db.load()?;
+    assert_eq!(lib.items.len(), 3);
+    let mut worker = Engine {
+        db,
+        local: daemon.node.clone(),
+        snap: Snapshot::default(),
+        revision: Arc::default(),
+    };
+    worker.reconcile(&lib, 0, |_| {})?;
+    assert!(lib.items.iter().all(|e| worker.snap.ready(&e.work)));
+    assert_eq!(daemon.node.cat(&lib.items[0].work.image, 16)?, b"Notes");
+    assert_eq!(daemon.node.cat(&lib.items[2].work.image, 16)?, b"Labels");
+    assert_eq!(
+        daemon.node.list(&lib.items[1].work.image)?[0].name,
+        "edition.json"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "uses the bundled offline Kubo"]
 fn existing_image_pin_opens_in_gallery_after_restart() {
     use base64::Engine as _;
     let home = tempfile::tempdir().unwrap();

@@ -264,7 +264,28 @@ fn main() -> anyhow::Result<()> {
                     s.sample();
                     s.tab = Tab::Files;
                     s.panel = Panel::Pin;
-                    s.local_pin = Some(("Studio archive".into(), true));
+                    s.local_pin = Some(app::files::LocalPin {
+                        items: vec![("Studio archive".into(), true)],
+                        dropped: false,
+                    });
+                }),
+                ("drop-files", |s| {
+                    s.sample();
+                    s.tab = Tab::Files;
+                    s.drop_hover = true;
+                }),
+                ("pin-batch", |s| {
+                    s.sample();
+                    s.tab = Tab::Files;
+                    s.panel = Panel::Pin;
+                    s.local_pin = Some(app::files::LocalPin {
+                        items: vec![
+                            ("Studio archive".into(), true),
+                            ("Print 04.png".into(), false),
+                            ("Edition notes.pdf".into(), false),
+                        ],
+                        dropped: true,
+                    });
                 }),
                 ("dark", |s| s.lib.settings.theme = 2),
                 ("settings", |s| s.panel = Panel::Settings),

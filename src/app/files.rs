@@ -9,12 +9,83 @@ pub struct FileRow {
     pub artwork: Option<usize>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalPin {
+    pub items: Vec<(PathBuf, bool)>,
+    pub dropped: bool,
+}
+
+impl LocalPin {
+    fn from_drop(paths: Vec<PathBuf>) -> Result<Self> {
+        let mut items = Vec::new();
+        let mut seen = HashSet::new();
+        for path in paths {
+            let path: PathBuf = path.components().collect();
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let kind = std::fs::symlink_metadata(&path)
+                .map_err(|e| anyhow::anyhow!("Check that “{name}” exists and is readable. {e}"))?
+                .file_type();
+            ensure!(
+                kind.is_file() || kind.is_dir(),
+                "Drop regular files and folders. “{name}” is a link or special file."
+            );
+            items.push((path, kind.is_dir()));
+        }
+        Ok(Self {
+            items,
+            dropped: true,
+        })
+    }
+}
+
 impl State {
+    pub fn can_drop_files(&self) -> bool {
+        self.tab == Tab::Files
+            && self.panel == Panel::None
+            && self.scan.is_none()
+            && !self.importing
+            && self.opening_folder.is_none()
+    }
+
+    pub fn drop_files(&mut self, paths: &[PathBuf]) {
+        self.drop_hover = false;
+        if paths.is_empty() || !self.can_drop_files() {
+            return;
+        }
+        // A drop can include slow mounted volumes. Only inspect the root types here.
+        // Reading file contents and starting Kubo's add command require confirmation.
+        self.pin_request += 1;
+        let request = self.pin_request;
+        let paths = paths.to_vec();
+        let h = self.h.clone();
+        self.notice = "Checking dropped items…".into();
+        thread::spawn(move || {
+            let result = LocalPin::from_drop(paths);
+            h.update(move |s, tx| {
+                if request != s.pin_request || !s.can_drop_files() {
+                    return;
+                }
+                match result {
+                    Ok(selection) => {
+                        s.show(Panel::Pin, tx);
+                        s.local_pin = Some(selection);
+                        tx.focus("change-pin", true);
+                    }
+                    Err(e) => s.notice = e.to_string(),
+                }
+            });
+        });
+    }
+
     pub fn pin_local(&mut self) {
-        let Some((path, directory)) = self.local_pin.clone() else {
+        let Some(selection) = &self.local_pin else {
             return;
         };
-        if self.panel != Panel::Pin || self.scan.is_some() {
+        let total = selection.items.len();
+        if self.panel != Panel::Pin || self.scan.is_some() || total == 0 {
             return;
         }
         let Some(node) = self.node.clone() else {
@@ -24,12 +95,22 @@ impl State {
         let cancel = Arc::new(AtomicBool::new(false));
         self.scan = Some(cancel.clone());
         self.notice.clear();
-        self.progress = if directory {
-            "Adding folder to IPFS…"
+        self.pin_next(node, cancel, total);
+    }
+
+    fn pin_next(&mut self, node: Node, cancel: Arc<AtomicBool>, total: usize) {
+        let Some(selection) = &self.local_pin else {
+            return;
+        };
+        let (path, directory) = selection.items[0].clone();
+        let current = total - selection.items.len() + 1;
+        self.progress = if total > 1 {
+            format!("Adding to IPFS · {current} of {total}")
+        } else if directory {
+            "Adding folder to IPFS…".into()
         } else {
-            "Adding file to IPFS…"
-        }
-        .into();
+            "Adding file to IPFS…".into()
+        };
         let root = self.root.clone();
         let h = self.h.clone();
         thread::spawn(move || {
@@ -38,37 +119,49 @@ impl State {
                 if cancel.load(Ordering::Acquire) {
                     return;
                 }
-                s.scan = None;
-                s.progress.clear();
                 let file = match result {
                     Ok(file) => file,
                     Err(e) => {
-                        s.notice = format!("Could not add to IPFS. {e:#}");
+                        s.cancel_scan();
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        s.notice = format!("Could not add “{name}” to IPFS. {e:#}");
                         tx.focus("change-pin", true);
                         return;
                     }
                 };
                 let cid = file.cid.clone();
                 if let Err(e) = s.manage_file(file) {
+                    s.cancel_scan();
                     s.notice = format!(
                         "Could not save this pin. Check available disk space and try again. {e}"
                     );
                     tx.focus("pin-local", true);
                     return;
                 }
-                s.query.clear();
-                s.goto(Tab::Files);
-                if let Some(i) = s.file_rows().iter().position(|row| row.file.cid == cid) {
-                    let id = s.file_rows()[i].id.clone();
-                    if s.file_page != i / PAGE {
-                        s.file_page = i / PAGE;
-                        s.load_thumbs();
-                    }
-                    s.file_table.reveal(id, tx);
-                    tx.focus("files-list", true);
+                // Save each pin before adding the next. Stop and Retry only affect
+                // the remaining selection, even if a later file becomes unreadable.
+                if current == total {
+                    s.reveal_pin(&cid, tx);
+                } else if let Some(selection) = &mut s.local_pin {
+                    selection.items.remove(0);
+                    s.pin_next(node, cancel, total);
                 }
             });
         });
+    }
+
+    fn reveal_pin(&mut self, cid: &str, tx: &mut Tx) {
+        self.query.clear();
+        self.goto(Tab::Files);
+        if let Some(i) = self.file_rows().iter().position(|row| row.file.cid == cid) {
+            let id = self.file_rows()[i].id.clone();
+            if self.file_page != i / PAGE {
+                self.file_page = i / PAGE;
+                self.load_thumbs();
+            }
+            self.file_table.reveal(id, tx);
+            tx.focus("files-list", true);
+        }
     }
 
     pub(super) fn manage_file(&mut self, file: File) -> Result<()> {

@@ -3,6 +3,9 @@ use crate::app::files::{FileRow, PAGE};
 use rune_kit_core::{Cell, Table, TableColumn, TableStyle};
 use std::borrow::Cow;
 
+#[cfg(test)]
+mod tests;
+
 const VIEWPORT: &str = "files-list/viewport";
 
 fn open_row(s: &mut State, id: &str, tx: &mut Tx) {
@@ -166,19 +169,13 @@ fn table(s: &State, p: Style, width: f32) -> El {
     .min_h(0.)
 }
 
-pub(super) fn view(s: &State, p: Style, width: f32) -> (El, String) {
-    let total = s.file_rows().len();
-    let noun = if total == 1 { "item" } else { "items" };
-    let summary = format!("{total} {noun}    ·    {} stored", bytes(s.snap.bytes));
+fn contents(s: &State, p: Style, width: f32, total: usize) -> El {
     if total == 0 && s.current_folder().is_none() && s.query.text.is_empty() {
-        return (
-            empty(
-                s,
-                p,
-                "No pinned files yet",
-                "Pin a file, folder or IPFS link.",
-            ),
-            summary,
+        return empty(
+            s,
+            p,
+            "No pinned files yet",
+            "Drop files or folders here, or choose Pin.",
         );
     }
     let bar = row().key("files-header").h(72.).center_y().w_full();
@@ -220,7 +217,7 @@ pub(super) fn view(s: &State, p: Style, width: f32) -> (El, String) {
             .key("pin")
             .label("Pin a file, folder, CID, IPFS URL or Ethereum contract"),
     );
-    let body = col()
+    col()
         .grow(1.)
         .min_h(0.)
         .w_full()
@@ -240,6 +237,50 @@ pub(super) fn view(s: &State, p: Style, width: f32) -> (El, String) {
             .key("no-files")
         } else {
             table(s, p, width)
+        })
+}
+
+pub(super) fn view(s: &State, p: Style, width: f32) -> (El, String) {
+    let total = s.file_rows().len();
+    let noun = if total == 1 { "item" } else { "items" };
+    let summary = format!("{total} {noun}    ·    {} stored", bytes(s.snap.bytes));
+    let body = contents(s, p, width, total);
+    if !s.can_drop_files() {
+        return (body, summary);
+    }
+    let mut body = body
+        .drop_feedback(|_: &State, _| DropFeedback::copy())
+        .on_drop_hover(|s: &mut State, over, tx| {
+            s.drop_hover = over && tx.drop_operation() == Some(DragOperation::Copy)
+        })
+        .on_drop_files(|s: &mut State, paths, tx| {
+            if tx.drop_operation() == Some(DragOperation::Copy) {
+                s.drop_files(paths)
+            }
         });
+    if s.drop_hover {
+        body = body.child(
+            el().key("files-drop-hint")
+                .absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .padding(12.)
+                .child(
+                    col()
+                        .w_full()
+                        .h_full()
+                        .center()
+                        .gap(12.)
+                        .radius(12.)
+                        .fill(p.bg.alpha(0.94))
+                        .border(2., p.accent)
+                        .child(icon(s, "box", 34., p.accent))
+                        .child(
+                            p.label("Drop to review before pinning", 20., 600., p.fg)
+                                .role("status"),
+                        ),
+                ),
+        );
+    }
     (body, summary)
 }
