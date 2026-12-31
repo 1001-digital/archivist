@@ -10,9 +10,13 @@ Archivist builds on 1001.digital’s earlier IPFS desktop app. It has its own da
 
 Archivist’s original source code is available under the [MIT license](LICENSE). See the [artwork rights notice](ARTWORK.md) and [third-party notices](docs/third-party.md) for images, marks, fonts, and bundled dependencies.
 
-## Browse
+## Install
+
+The [Mac downloads](https://archivist.1001.digital/#macos) require macOS 13 or later. For the [Linux downloads](https://archivist.1001.digital/#linux), use a desktop distribution with glibc 2.39 or later and the WebKitGTK 4.1 runtime, such as Ubuntu 24.04. On older distributions such as Debian 12, [build from source](#build-and-verify) to link against your system libraries.
 
 On macOS, move **Archivist.app** into Applications and open it. Local builds are ad hoc signed and unnotarized. On Linux, extract the package and run `./install-for-me.sh` to install for your user and add a launcher. To keep it portable, run `./archivist` with `ipfs` beside it. The optional `./install-desktop-entry.sh` adds a launcher for that folder.
+
+## Browse
 
 1. Enter an address or ENS name and choose **Browse**. Collections appear as the account is indexed. The status bar shows progress and lets you stop the scan. Use **+** to add another account.
 2. Choose a collection to open its gallery. The **Gallery** tab shows all visible works for the selected account. Use the magnifier to search by title, collection, token ID, contract or resolved CID.

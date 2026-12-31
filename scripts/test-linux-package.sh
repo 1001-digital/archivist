@@ -43,6 +43,15 @@ ln -s "$tmp/ipfs" "$portable/ipfs"
 if "$portable/install-for-me.sh"; then exit 1; fi
 unlink "$portable/ipfs"
 mv "$tmp/ipfs" "$portable/ipfs"
+# A loader error on an incompatible system is distinct from a stale binary.
+mv "$portable/archivist" "$tmp/binary"
+printf '#!/bin/sh\nexit 127\n' > "$portable/archivist"
+if "$portable/install-for-me.sh" 2>"$tmp/error"; then exit 1; fi
+grep -F 'Archivist could not start' "$tmp/error"
+printf '#!/bin/sh\necho archivist 0.0.0-stale\n' > "$portable/archivist"
+if "$portable/install-for-me.sh" 2>"$tmp/error"; then exit 1; fi
+grep -F 'does not match the advertised version' "$tmp/error"
+mv "$tmp/binary" "$portable/archivist"
 test ! -e "$root"
 grep -Fx "Exec=/usr/bin/env \"$tmp/Archivist 100%%/archivist\"" "$entry"
 

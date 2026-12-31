@@ -13,10 +13,14 @@ function choosePlatform() {
 }
 
 async function loadDownloads() {
+  statusLine.textContent = "Checking for the latest release…";
   const response = await fetch("/archivist/stable/latest.json", {
     cache: "no-cache", credentials: "omit", redirect: "error",
   });
-  if (response.status === 404) return;
+  if (response.status === 404) {
+    statusLine.textContent = "Public downloads are coming soon.";
+    return;
+  }
   if (!response.ok) throw new Error();
   const { schema, app, artifact, channel, release } = await response.json();
   if (schema !== 1 || app !== "art.1001.archivist" || artifact !== "archivist" || channel !== "stable"

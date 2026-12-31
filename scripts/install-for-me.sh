@@ -83,7 +83,9 @@ else
   install -m755 "$src/archivist" "$src/ipfs" "$stage/bin/"
   install -m644 "$src/VERSION" "$src/archivist.svg" "$stage/"
   install -m644 "$src"/licenses/*.txt "$stage/licenses/"
-  [ "$("$stage/bin/archivist" --version)" = "archivist $(cat "$stage/VERSION")" ] ||
+  installed_version=$("$stage/bin/archivist" --version) ||
+    fail "Archivist could not start. Check the CPU architecture and required libraries. See https://github.com/1001-digital/archivist#install"
+  [ "$installed_version" = "archivist $(cat "$stage/VERSION")" ] ||
     fail "The package does not match the advertised version."
   "$stage/bin/ipfs" version >/dev/null || fail "The bundled IPFS executable could not run."
   printf '{"schema":1,"channel":"stable","installed_at":%s,"xdg_registered":true,"installed_icons":[]}\n' \
