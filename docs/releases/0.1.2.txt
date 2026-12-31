@@ -1,0 +1,5 @@
+Archivist 0.1.2
+
+Mac downloads now open as signed, notarized disk images. Open the disk image, drag Archivist into Applications, then launch it from there. Choose the Apple silicon or Intel download for your Mac.
+
+Existing installations can update from Settings → Updates. Archivist verifies the signed update and asks before restarting. Linux downloads still include the per-user installer.
