@@ -1044,10 +1044,7 @@ fn refresh_options(s: &State, p: Style) -> El {
             .w_full()
             .truncate(),
         )
-        .child(caption(
-            &format!("{last}. Refresh reuses results for five minutes."),
-            p,
-        ))
+        .child(caption(&last, p))
         .child(el().h(4.))
         .child(rule(p))
         .child(

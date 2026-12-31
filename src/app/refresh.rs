@@ -373,23 +373,27 @@ mod tests {
     }
 
     #[test]
-    fn stats_refresh_options_can_be_cancelled_and_live_actions_bypass_cache() {
+    fn account_refresh_opens_options_and_live_actions_bypass_cache() {
         let db = Store::open(std::path::Path::new(":memory:")).unwrap();
         let mut lib = account();
         lib.account_checks.get_mut("owner").unwrap().checked_at = chrono::Utc::now().timestamp();
         let mut rt = crate::tests::library_ui(db, lib);
         rt.set_system_reduced_motion(true);
-        rt.update(|s, _| s.goto(Tab::Stats));
-        rt.frame(0.);
-        rt.click("refresh-options");
-        assert_eq!(rt.state.panel, Panel::Refresh);
-        rt.click("cancel");
-        assert_eq!(rt.state.panel, Panel::None);
-        assert!(rt.state.scan.is_none());
-        rt.click("refresh-account");
+        for tab in [Tab::Collections, Tab::Gallery, Tab::Stats] {
+            rt.update(move |s, _| s.goto(tab));
+            rt.frame(0.);
+            assert!(rt.presented("refresh-options").is_none());
+            rt.click("refresh-account");
+            assert_eq!(rt.state.panel, Panel::Refresh);
+            assert!(rt.state.scan.is_none());
+            rt.click("cancel");
+            assert_eq!(rt.state.panel, Panel::None);
+        }
+        rt.click("sources");
+        rt.click("refresh-0");
         assert!(rt.state.notice.starts_with("Checked less"));
         for action in ["check-now", "force-refresh"] {
-            rt.click("refresh-options");
+            rt.click("refresh-account");
             rt.click(action);
             assert!(rt.state.notice.contains("IPFS node"));
             rt.click("cancel");

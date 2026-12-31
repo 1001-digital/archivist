@@ -561,9 +561,8 @@ pub(super) fn art(s: &State, p: Style, i: usize, width: f32, height: f32) -> (El
     {
         let animation = s.playing_animation();
         let status = match (animation, s.player.network) {
-            (true, true) => "Automatic",
+            (_, true) => "HTTPS allowed",
             (true, false) => "HTTPS blocked",
-            (false, true) => "HTTPS allowed",
             (false, false) => "Isolated",
         };
         let mut access = press(
@@ -597,10 +596,10 @@ pub(super) fn art(s: &State, p: Style, i: usize, width: f32, height: f32) -> (El
             .child(inset())
             .child(access.child(icon(s, "chevron-right", 16., p.muted)));
         if animation && (s.player.viewer.is_some() || s.headless) && s.player.error.is_empty() {
-            let hint = if s.player.requested_https && s.player.network {
-                "Not isolated · HTTPS requests allowed"
-            } else {
-                "Isolated"
+            let hint = match (s.player.network, s.player.requested_https) {
+                (true, false) => "Isolated · No outside requests yet",
+                (true, true) => "Not isolated · Outside request detected",
+                (false, _) => "Isolated",
             };
             info = info.child(
                 p.label(hint, 12., 400., p.muted)

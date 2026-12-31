@@ -253,15 +253,22 @@ fn exercise_window(h: &rune::AppHandle<State>) -> Result<()> {
     );
     ensure!(probe.accept().is_err(), "unexpected cross-origin request");
     eprintln!("HTML from Files {standalone}");
-    // A real WebKit subrequest should switch only this animation to HTTPS.
-    // A local listener is enough to observe the connection without going online.
+    // Track the JS instance and frame counter across a delayed HTTPS request.
+    // A loopback listener observes the connection without going online.
     let https = std::net::TcpListener::bind("127.0.0.1:0")?;
     https.set_nonblocking(true)?;
     let external = repo.join("external.html");
     std::fs::write(
         &external,
         format!(
-            "<html><script>setTimeout(() => fetch('https://{}/asset').catch(()=>0), 250)</script></html>",
+            r#"<html><script>
+            const id = Math.random();
+            let tick = 0;
+            setInterval(() => {{
+                fetch('probe/https/' + id + '/' + (++tick));
+                if (tick === 8) fetch('https://{}/asset').catch(() => 0);
+            }}, 100);
+            </script></html>"#,
             https.local_addr()?
         ),
     )?;
@@ -271,16 +278,29 @@ fn exercise_window(h: &rune::AppHandle<State>) -> Result<()> {
         s.lib.items[0].work.animation = external;
         s.open_art(0);
     });
-    wait_for(|| https.accept().ok()).context("automatic HTTPS playback")?;
+    let frame = || {
+        let last = LAST.lock().unwrap();
+        let (id, tick) = last.strip_prefix("https/")?.split_once('/')?;
+        Some((id.to_owned(), tick.parse::<u32>().ok()?))
+    };
+    let (id, start) = wait_for(frame).context("initial animation frame")?;
+    ensure!(start < 8, "missed the start of the animation");
+    wait_for(|| https.accept().ok()).context("external HTTPS playback")?;
     let (tx, rx) = mpsc::channel();
-    h.update(move |s, _| {
-        let _ = tx.send(s.player.requested_https);
-    });
-    ensure!(
-        rx.recv_timeout(Duration::from_secs(3))?,
-        "missing web access hint"
-    );
-    eprintln!("HTTPS activated on demand");
+    wait_for(|| {
+        let tx = tx.clone();
+        h.update(move |s, _| {
+            if s.player.requested_https {
+                let _ = tx.send(());
+            }
+        });
+        rx.try_recv().ok()
+    })
+    .context("missing web access hint")?;
+    let (after, tick) = wait_for(|| frame().filter(|(_, tick)| *tick >= 12))
+        .context("animation stopped after the external request")?;
+    ensure!(id == after, "external request restarted the artwork");
+    eprintln!("HTTPS request preserved JS session {id}, frames {start} to {tick}");
     h.update(|s, _| s.goto(Tab::Files));
     let before = node.id()?;
     h.close();

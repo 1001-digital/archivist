@@ -843,10 +843,12 @@ fn animation_access_defaults_and_overrides_follow_the_selected_media() {
             .unwrap()
             .to_owned()
     };
-    assert_eq!(label(&rt), "Isolated");
+    assert_eq!(label(&rt), "Isolated · No outside requests yet");
+    let request = rt.state.player.request.clone();
     rt.update(|s, _| s.player.requested_https = true);
     rt.frame(0.);
-    assert_eq!(label(&rt), "Not isolated · HTTPS requests allowed");
+    assert_eq!(label(&rt), "Not isolated · Outside request detected");
+    assert!(std::sync::Arc::ptr_eq(&request, &rt.state.player.request));
     rt.click("show-image");
     assert!(!rt.state.player.network && rt.presented("network-hint").is_none());
     rt.click("show-animation");
@@ -865,7 +867,7 @@ fn animation_access_defaults_and_overrides_follow_the_selected_media() {
     });
     rt.frame(0.);
     assert!(rt.state.player.network);
-    assert_eq!(label(&rt), "Isolated");
+    assert_eq!(label(&rt), "Isolated · No outside requests yet");
 }
 
 #[test]

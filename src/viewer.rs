@@ -159,15 +159,15 @@ pub struct Document {
     online: bool,
 }
 
-// An animation starts with the isolated policy. On the first HTTPS dependency,
-// reuse its prepared bytes for a single restart with the ordinary HTTPS policy.
-pub type OnExternalRequest = Box<dyn FnOnce(Arc<Document>) + Send>;
+// Observing an external dependency only updates the inspector. The document
+// keeps its original permissions and its live WebKit session.
+pub type OnExternalRequest = Box<dyn FnOnce() + Send>;
 struct RequestWatch(Mutex<Option<OnExternalRequest>>);
 impl RequestWatch {
-    fn notify(&self, doc: &Arc<Document>) {
+    fn notify(&self) {
         let callback = self.0.lock().unwrap().take();
         if let Some(callback) = callback {
-            callback(doc.clone());
+            callback();
         }
     }
 }
@@ -285,8 +285,8 @@ fn csp(online: bool) -> String {
     )
 }
 
-// Only report requests the HTTPS policy would actually allow. In particular,
-// blocked frames, workers, insecure HTTP and inline code never enable access.
+// Count only requests allowed by the enforced policy, excluding blocked
+// frames, workers, insecure HTTP and inline code.
 fn https_dependency(report: &[u8]) -> bool {
     let Ok(data) = serde_json::from_slice::<serde_json::Value>(report) else {
         return false;
@@ -346,7 +346,7 @@ impl Document {
         format!("<!doctype html><meta name='viewport' content='width=device-width'><style>html,body{{margin:0;background:#171817;height:100%;display:grid;place-items:center}}img,video,model-viewer{{width:100vw;height:100vh;object-fit:contain}}audio{{width:90vw}}</style>{element}").into_bytes()
     }
     fn serve(
-        self: &Arc<Self>,
+        &self,
         mut stream: TcpStream,
         base: &str,
         host: &str,
@@ -395,7 +395,7 @@ impl Document {
             let received = (len - end).min(size);
             stream.read_exact(&mut body[received..size])?;
             if https_dependency(&body[..size]) {
-                watch.notify(self);
+                watch.notify();
             }
             stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
             return Ok(());
@@ -433,9 +433,7 @@ impl Document {
                     // This looks like a same-origin request to WebKit, but needs
                     // the original HTTPS host to supply the companion file.
                     if let Some(watch) = watch {
-                        watch.notify(self);
-                        stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")?;
-                        return Ok(());
+                        watch.notify();
                     }
                     bytes = media::download(url.as_str(), 64 << 20, 12)?.0;
                 } else {
@@ -467,14 +465,19 @@ impl Document {
         } else {
             (0, total, "200 OK")
         };
-        let mut policy = csp(self.online && watch.is_none());
-        if watch.is_some() {
-            policy.push_str(&format!("; report-uri {base}.archivist-csp"));
+        // The stricter policy reports attempts to this session's local endpoint
+        // without blocking the request or replaying the animation.
+        if watch.is_some() && name == "index.html" {
+            extra.push_str(&format!(
+                "Content-Security-Policy-Report-Only: {}; report-uri {base}.archivist-csp\r\n",
+                csp(false)
+            ));
         }
         write!(
             stream,
             "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n{extra}Cache-Control: no-store\r\nConnection: close\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-DNS-Prefetch-Control: off\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()\r\nContent-Security-Policy: {}\r\n\r\n",
-            length, policy
+            length,
+            csp(self.online)
         )?;
         if method == "GET" {
             if let Some((cid, _)) = source {
@@ -503,7 +506,7 @@ struct Server {
     stop: Arc<AtomicBool>,
 }
 impl Server {
-    fn new(doc: Arc<Document>, notify: Option<OnExternalRequest>) -> Result<Self> {
+    fn new(doc: Document, notify: Option<OnExternalRequest>) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let host = listener.local_addr()?.to_string();
         let mut seed = [0u8; 16];
@@ -513,7 +516,10 @@ impl Server {
         let url = format!("http://{host}{base}index.html");
         let stop = Arc::new(AtomicBool::new(false));
         let shutdown = stop.clone();
-        let watch = notify.map(|f| Arc::new(RequestWatch(Mutex::new(Some(f)))));
+        let watch = notify
+            .filter(|_| doc.online)
+            .map(|f| Arc::new(RequestWatch(Mutex::new(Some(f)))));
+        let doc = Arc::new(doc);
         listener.set_nonblocking(true)?;
         thread::spawn(move || {
             let active = Arc::new(AtomicUsize::new(0));
@@ -552,7 +558,7 @@ pub struct Viewer {
     child: Option<std::process::Child>,
 }
 impl Viewer {
-    pub fn new(doc: Arc<Document>, notify: Option<OnExternalRequest>) -> Result<Self> {
+    pub fn new(doc: Document, notify: Option<OnExternalRequest>) -> Result<Self> {
         let server = Server::new(doc, notify)?;
         let slot = NativeView::new();
         slot.set_occupied(true);
@@ -654,25 +660,28 @@ pub fn helper() -> bool {
 mod tests {
     use super::*;
     #[test]
-    fn automatic_playback_waits_for_an_https_dependency_and_restarts_once() {
-        let doc = Arc::new(Document {
+    fn animation_allows_https_and_reports_the_first_external_request_once() {
+        let doc = Document {
             media: None,
             node: Node(String::new()),
             body: b"<html>local animation</html>".to_vec(),
             kind: "text/html",
             dir: None,
             online: true,
-        });
+        };
         let (tx, rx) = std::sync::mpsc::channel();
-        let server =
-            Server::new(doc.clone(), Some(Box::new(move |d| tx.send(d).unwrap()))).unwrap();
+        let server = Server::new(doc, Some(Box::new(move || tx.send(()).unwrap()))).unwrap();
         let agent = crate::kubo::client(4);
         let response = agent.get(&server.url).call().unwrap();
         let policy = response.headers()["content-security-policy"]
             .to_str()
             .unwrap();
-        assert!(!policy.contains(" https:"));
-        let (_, endpoint) = policy.split_once("; report-uri ").unwrap();
+        assert_eq!(policy, csp(true));
+        let monitor = response.headers()["content-security-policy-report-only"]
+            .to_str()
+            .unwrap();
+        let (observed, endpoint) = monitor.split_once("; report-uri ").unwrap();
+        assert_eq!(observed, csp(false));
         let endpoint = url::Url::parse(&server.url)
             .unwrap()
             .join(endpoint)
@@ -693,7 +702,7 @@ mod tests {
         assert!(rx.try_recv().is_err());
         report("script-src-elem", "https://example.org");
         report("connect-src", "https://example.org");
-        assert!(Arc::ptr_eq(&rx.try_recv().unwrap(), &doc));
+        rx.try_recv().unwrap();
         assert!(rx.try_recv().is_err());
     }
 
@@ -735,7 +744,7 @@ mod tests {
                 dir: None,
                 online,
             };
-            let server = Server::new(Arc::new(doc), None).unwrap();
+            let server = Server::new(doc, None).unwrap();
             let agent = crate::kubo::client(4);
             let mut response = agent
                 .get(server.url.replace("index.html", "media"))
@@ -747,6 +756,11 @@ mod tests {
                 .to_str()
                 .unwrap();
             assert_eq!(policy.contains(" https:"), online);
+            assert!(
+                !response
+                    .headers()
+                    .contains_key("content-security-policy-report-only")
+            );
             assert!(!policy.contains(" http:"));
             assert_eq!(response.body_mut().read_to_vec().unwrap(), b"IF8");
             let bad = url::Url::parse(&server.url)
@@ -797,11 +811,7 @@ fn local_stream_and_directory() {
     let doc = prepare(&d.node, &entry.cid, &path, false).unwrap();
     assert_eq!(doc.dir.as_deref(), Some(root.as_str()));
     let agent = crate::kubo::client(4);
-    let live = Server::new(
-        Arc::new(prepare(&d.node, &root, &root, false).unwrap()),
-        None,
-    )
-    .unwrap();
+    let live = Server::new(prepare(&d.node, &root, &root, false).unwrap(), None).unwrap();
     assert_eq!(
         agent
             .get(live.url.replace("index.html", "run.js"))
@@ -822,7 +832,7 @@ fn local_stream_and_directory() {
     let path = format!("{root}/large.gif");
     let doc = prepare(&d.node, &path, &path, false).unwrap();
     assert_eq!(doc.body.len(), 4096);
-    let large = Server::new(Arc::new(doc), None).unwrap();
+    let large = Server::new(doc, None).unwrap();
     let mut r = agent
         .get(large.url.replace("index.html", "media"))
         .header("range", "bytes=5242876-")

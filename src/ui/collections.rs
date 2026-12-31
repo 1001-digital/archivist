@@ -95,33 +95,17 @@ pub(super) fn accounts(s: &State, p: Style) -> El {
         )
         .child(icon(s, "chevron-down", 15., p.muted)),
     );
-    if let Some(src) = account.cloned() {
+    if account.is_some() {
         r = r.child(
-            row()
-                .center_y()
-                .child(
-                    glyph(
-                        s,
-                        p,
-                        "refresh-cw",
-                        "refresh-account",
-                        "Refresh account",
-                        move |s, _| s.refresh(src.clone()),
-                    )
-                    .help("Refresh account · Reuse saved artwork")
-                    .disabled(s.scan.is_some()),
-                )
-                .child(
-                    glyph(
-                        s,
-                        p,
-                        "chevron-down",
-                        "refresh-options",
-                        "Refresh options",
-                        open(Panel::Refresh),
-                    )
-                    .disabled(s.scan.is_some()),
-                ),
+            glyph(
+                s,
+                p,
+                "refresh-cw",
+                "refresh-account",
+                "Refresh options",
+                open(Panel::Refresh),
+            )
+            .disabled(s.scan.is_some()),
         );
     }
     r

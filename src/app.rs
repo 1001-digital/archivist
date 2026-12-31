@@ -1204,7 +1204,7 @@ impl State {
         self.load_player(file.cid.clone(), self.file_path.clone(), true, online);
     }
     fn load_player(&mut self, cid: String, path: String, file: bool, network: bool) {
-        let automatic = network && !file && self.playing_animation();
+        let observe_requests = network && !file && self.playing_animation();
         let node = self.file_node(&cid);
         let playback = Playback {
             network,
@@ -1233,7 +1233,7 @@ impl State {
             return;
         };
         let request = player.request.clone();
-        let notify = automatic.then(|| self.on_animation_request(request.clone()));
+        let notify = observe_requests.then(|| self.on_animation_request(request.clone()));
         let root = self.root.clone();
         let h = self.h.clone();
         thread::spawn(move || {
@@ -1250,7 +1250,7 @@ impl State {
                 if !Arc::ptr_eq(&request, &player.request) {
                     return;
                 }
-                match result.and_then(|doc| Viewer::new(Arc::new(doc), notify)) {
+                match result.and_then(|doc| Viewer::new(doc, notify)) {
                     Ok(v) => player.viewer = Some(v),
                     Err(e) => player.error = e.to_string(),
                 }
@@ -1259,19 +1259,12 @@ impl State {
     }
     fn on_animation_request(&self, request: Arc<()>) -> crate::viewer::OnExternalRequest {
         let handle = self.h.clone();
-        Box::new(move |doc| {
+        Box::new(move || {
             handle.update(move |s, _| {
                 // A late report must not affect a different work or a new access choice.
                 let player = &mut s.player;
-                if !Arc::ptr_eq(&request, &player.request) || !player.network {
-                    return;
-                }
-                match Viewer::new(doc, None) {
-                    Ok(viewer) => {
-                        player.requested_https = true;
-                        player.viewer = Some(viewer);
-                    }
-                    Err(e) => player.error = e.to_string(),
+                if Arc::ptr_eq(&request, &player.request) && player.network {
+                    player.requested_https = true;
                 }
             });
         })
