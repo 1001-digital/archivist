@@ -22,6 +22,19 @@ curl -fsSI https://archivist.1001.digital/
 
 Deploy from the 1001.digital account. The [Wrangler configuration](../wrangler.jsonc) publishes only the `web/` directory and the [Worker](../scripts/site/worker.mjs). The [custom domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) handles DNS and TLS. The site uses the stable feed for the version and constructs the four package URLs from fixed filenames on its own origin.
 
+## Refresh the link preview
+
+The homepage includes static Open Graph and X card tags. The [preview renderer](../scripts/site/render-previews.cjs) uses the homepage headline, fonts, Collections view and app mark to generate `web/og.png` and `web/apple-touch-icon.png`. Both files are checked in. Only regenerating them needs Playwright.
+
+```sh
+npm install --prefix .build/social --no-save playwright@1.65.0
+.build/social/node_modules/.bin/playwright install chromium
+NODE_PATH="$PWD/.build/social/node_modules" node scripts/site/render-previews.cjs
+node --test scripts/site/*.test.mjs
+```
+
+Inspect both images and check the title, description and image alt text in `web/index.html` before deploying.
+
 ## Activate public downloads
 
 Before the first release, the Worker has no release storage binding. The feed returns 404, the landing page shows the availability message and the four download links are disabled. The app’s manual download URL, `/archivist/`, redirects to the install section.
