@@ -1,8 +1,9 @@
 use crate::{
     chain::Work,
+    connections::Connection as KuboConnection,
     kubo::{File, Node},
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -35,7 +36,12 @@ pub struct Settings {
     pub rpc: String,
     #[serde(default)]
     rpc_migrated: bool,
-    pub external: String,
+    #[serde(default)]
+    pub nodes: Vec<KuboConnection>,
+    // Older versions require this field when reopening a profile. Clear it
+    // on migration so they never try to sync a disabled or authenticated node.
+    #[serde(default, rename = "external")]
+    legacy_external: String,
     pub login: bool,
 }
 impl Default for Settings {
@@ -44,7 +50,8 @@ impl Default for Settings {
             theme: 0,
             rpc: std::env::var("ETH_RPC_URL").unwrap_or_default(),
             rpc_migrated: true,
-            external: String::new(),
+            nodes: Vec::new(),
+            legacy_external: String::new(),
             login: false,
         }
     }
@@ -195,6 +202,14 @@ impl Store {
             .0
             .query_row("SELECT body FROM catalog WHERE id=1", [], |r| r.get(0))?;
         let mut lib: Library = serde_json::from_str(&raw)?;
+        // Older profiles only allowed a loopback API. Never turn a URL that
+        // failed that validation into permission to sync with a remote host.
+        let legacy = std::mem::take(&mut lib.settings.legacy_external);
+        if lib.settings.nodes.is_empty()
+            && let Ok(url) = crate::kubo::local_url(&legacy)
+        {
+            lib.settings.nodes.push(KuboConnection::legacy(url));
+        }
         if !lib.settings.rpc_migrated {
             const OLD_DEFAULT: &str = "https://ethereum-rpc.publicnode.com";
             if lib.settings.rpc == OLD_DEFAULT
@@ -254,10 +269,53 @@ pub struct Snapshot {
     pub peers: usize,
     pub bytes: u64,
     pub errors: HashMap<String, String>,
+    // All four vectors are aligned with pins. The bundled node always
+    // occupies slot zero. Offline nodes keep their slot until disabled.
     pub nodes: Vec<String>,
+    pub node_ids: Vec<String>,
+    pub targets: Vec<Option<Node>>,
     pub pending: String,
 }
+fn pin_count(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "pin" } else { "pins" })
+}
 impl Snapshot {
+    fn check_node(&mut self, id: &str, target: Result<Node>) {
+        self.node_ids.push(id.to_owned());
+        match target.and_then(|n| Ok((n.pins()?, n))) {
+            Ok((pins, node)) => {
+                self.nodes.push(pin_count(pins.len()));
+                self.pins.push(pins);
+                self.targets.push(Some(node));
+            }
+            Err(e) => {
+                self.nodes.push(format!("offline · {e}"));
+                self.pins.push(BTreeMap::new());
+                self.targets.push(None);
+            }
+        }
+    }
+
+    // A node can list a pin but lack permission to export it. Try every
+    // holder, preferring the bundled node, before giving up on a repair.
+    fn try_holders<T>(
+        &self,
+        cid: &str,
+        mut read: impl FnMut(&Node) -> Result<T>,
+    ) -> Option<Result<T>> {
+        let mut failure = None;
+        for (pins, target) in self.pins.iter().zip(&self.targets) {
+            if pins.contains_key(cid)
+                && let Some(target) = target
+            {
+                match read(target) {
+                    Ok(value) => return Some(Ok(value)),
+                    Err(err) => failure = Some(Err(err)),
+                }
+            }
+        }
+        failure
+    }
     pub fn is_art(&self, work: &Work) -> bool {
         work.token.is_some()
             || self
@@ -382,28 +440,17 @@ impl Engine {
         s.pending.clear();
         s.nodes.clear();
         s.pins.clear();
-        let mut nodes = vec![self.local.clone()];
-        if !lib.settings.external.is_empty() {
-            nodes.push(Node(crate::kubo::local_url(&lib.settings.external)?))
+        s.targets.clear();
+        s.node_ids.clear();
+        if !current() {
+            return Ok(());
         }
-        let mut online = vec![];
-        for (i, n) in nodes.iter().enumerate() {
-            let name = if i == 0 {
-                "Bundled node"
-            } else {
-                "External node"
-            };
-            match n.pins() {
-                Ok(map) => {
-                    s.nodes.push(format!("{name} · {} pins", map.len()));
-                    online.push(i);
-                    s.pins.push(map)
-                }
-                Err(e) => {
-                    s.nodes.push(format!("{name} offline · {e}"));
-                    s.pins.push(BTreeMap::new())
-                }
+        s.check_node("", Ok(self.local.clone()));
+        for connection in lib.settings.nodes.iter().filter(|n| n.enabled) {
+            if !current() {
+                return Ok(());
             }
+            s.check_node(&connection.id, connection.connect());
         }
         s.bytes = self
             .local
@@ -418,6 +465,7 @@ impl Engine {
             .and_then(|v| v["Peers"].as_array().map(Vec::len))
             .unwrap_or_default();
         publish(s);
+        let mut write_errors = HashMap::new();
         let mut wanted = HashSet::new();
         let mut seen = HashSet::new();
         let mut last = None::<std::time::Instant>;
@@ -439,6 +487,11 @@ impl Engine {
                 if !seen.insert(path) {
                     continue;
                 }
+                // Keep an existing pin even if files/stat is denied on this
+                // pass or we haven't yet resolved a paused item.
+                if !path.contains('/') {
+                    wanted.insert(path.clone());
+                }
                 if !e.paused {
                     s.pending = path.clone();
                     if last.is_none_or(|t| t.elapsed().as_millis() > 500) {
@@ -446,12 +499,11 @@ impl Engine {
                         last = Some(std::time::Instant::now());
                     }
                     if !s.files.contains_key(path) {
-                        let source = online
-                            .iter()
-                            .copied()
-                            .find(|&j| s.pins[j].contains_key(path.split('/').next().unwrap()))
-                            .unwrap_or(0);
-                        match nodes[source].stat(path) {
+                        let root = path.split('/').next().unwrap();
+                        let resolved = s
+                            .try_holders(root, |node| node.stat(path))
+                            .unwrap_or_else(|| self.local.stat(path));
+                        match resolved {
                             Ok(f) => {
                                 self.db.cache(path, &f)?;
                                 s.files.insert(path.clone(), f);
@@ -463,40 +515,48 @@ impl Engine {
                         }
                     }
                 }
-                let Some(f) = s.files.get_mut(path) else {
+                let Some(f) = s.files.get(path) else {
                     continue;
                 };
                 wanted.insert(f.cid.clone());
-                for &i in &online {
+                for (i, target) in s.targets.iter().enumerate() {
+                    let Some(node) = target else {
+                        continue;
+                    };
                     if !current() {
                         return Ok(());
                     }
                     if e.paused || s.pins[i].contains_key(&f.cid) {
                         continue;
                     }
-                    if let Some(&j) = online.iter().find(|&&j| s.pins[j].contains_key(&f.cid))
-                        && let Err(err) = nodes[i].copy_from(&nodes[j], &f.cid)
-                    {
+                    if let Some(Err(err)) = s.try_holders(&f.cid, |source| {
+                        if !current() {
+                            return Ok(());
+                        }
+                        node.copy_from(source, &f.cid, current)
+                    }) {
                         s.errors.insert(path.clone(), format!("Copy failed: {err}"));
+                        write_errors.insert(i, err);
                         continue;
                     }
                     if !current() {
                         return Ok(());
                     }
-                    match nodes[i].pin(&f.cid, &lib.tag) {
+                    match node.pin(&f.cid, &lib.tag) {
                         Ok(()) => {
                             s.pins[i].insert(f.cid.clone(), lib.tag.clone());
                         }
                         Err(err) => {
                             s.errors.insert(path.clone(), err.to_string());
+                            write_errors.insert(i, err);
                         }
                     }
                 }
                 // Bare CIDs and numeric token IDs lack extensions. Read only pinned data,
                 // as it arrives, so a slow download cannot hold up earlier previews.
                 if f.mime.is_none()
-                    && let Some(&i) = online.iter().find(|&&i| s.pins[i].contains_key(&f.cid))
-                    && let Ok(kind) = nodes[i].file_type(f)
+                    && let Some(Ok(kind)) = s.try_holders(&f.cid, |node| node.file_type(f))
+                    && let Some(f) = s.files.get_mut(path)
                 {
                     f.mime = Some(kind.to_owned());
                     self.db.cache(path, f)?;
@@ -505,23 +565,36 @@ impl Engine {
         }
         s.pending.clear();
         publish(s);
-        for &i in &online {
+        for (i, target) in s.targets.iter().enumerate() {
+            let Some(node) = target else {
+                continue;
+            };
             for (cid, label) in s.pins[i].clone() {
                 if !current() {
                     return Ok(());
                 }
                 // Remove only pins with this installation's random ownership tag.
-                if label == lib.tag && !wanted.contains(&cid) {
-                    nodes[i].unpin(&cid).context("Could not release app pin")?;
-                    s.pins[i].remove(&cid);
+                if !lib.tag.is_empty() && label == lib.tag && !wanted.contains(&cid) {
+                    match node.unpin(&cid) {
+                        Ok(()) => {
+                            s.pins[i].remove(&cid);
+                        }
+                        Err(err) => {
+                            write_errors.insert(i, err);
+                        }
+                    }
                 } else if label != lib.tag
                     && !s.files.contains_key(&cid)
-                    && let Ok(f) = nodes[i].stat(&cid)
+                    && let Ok(f) = node.stat(&cid)
                 {
                     self.db.cache(&cid, &f)?;
                     s.files.insert(cid, f);
                 }
             }
+            s.nodes[i] = match write_errors.remove(&i) {
+                Some(err) => format!("Sync pending · {err}"),
+                None => pin_count(s.pins[i].len()),
+            };
         }
         publish(s);
         Ok(())

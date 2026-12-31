@@ -481,15 +481,7 @@ impl Document {
         )?;
         if method == "GET" {
             if let Some((cid, _)) = source {
-                let mut reader = crate::kubo::client(600)
-                    .post(format!("{}/api/v0/cat", self.node.0))
-                    .query("arg", cid)
-                    .query("offset", lo.to_string())
-                    .query("length", length.to_string())
-                    .send_empty()?
-                    .into_body()
-                    .into_reader()
-                    .take(length);
+                let mut reader = self.node.cat_range(cid, lo, length)?;
                 ensure!(
                     std::io::copy(&mut reader, &mut stream)? == length,
                     "Missing media blocks"
@@ -663,7 +655,7 @@ mod tests {
     fn animation_allows_https_and_reports_the_first_external_request_once() {
         let doc = Document {
             media: None,
-            node: Node(String::new()),
+            node: Node::local(String::new()),
             body: b"<html>local animation</html>".to_vec(),
             kind: "text/html",
             dir: None,
@@ -707,6 +699,55 @@ mod tests {
     }
 
     #[test]
+    fn range_playback_keeps_kubo_credentials_out_of_the_artwork_origin() -> Result<()> {
+        use std::io::{BufRead, BufReader};
+        let proxy = TcpListener::bind("127.0.0.1:0")?;
+        let node = Node::connect(
+            format!("http://{}/library", proxy.local_addr()?),
+            Some(("X-API-Key".into(), "fixture-secret".into())),
+        )?;
+        let doc = Document {
+            media: Some(("sample".into(), 100)),
+            node,
+            body: Vec::new(),
+            kind: "video/mp4",
+            dir: None,
+            online: false,
+        };
+        let server = Server::new(doc, None)?;
+        let upstream = thread::spawn(move || {
+            let (mut stream, _) = proxy.accept().unwrap();
+            let headers = BufReader::new(&stream)
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|line| !line.is_empty())
+                .collect::<Vec<_>>();
+            assert!(
+                headers[0].starts_with("POST /library/api/v0/cat?arg=sample&offset=2&length=3 ")
+            );
+            assert!(
+                headers
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case("x-api-key: fixture-secret"))
+            );
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nX-API-Key: fixture-secret\r\n\r\nabc"
+            )
+            .unwrap();
+        });
+        let mut response = crate::kubo::client(4)
+            .get(server.url.replace("index.html", "media"))
+            .header("range", "bytes=2-4")
+            .call()?;
+        upstream.join().unwrap();
+        assert_eq!(response.status().as_u16(), 206);
+        assert!(response.headers().get("x-api-key").is_none());
+        assert_eq!(response.body_mut().read_to_vec()?, b"abc");
+        Ok(())
+    }
+
+    #[test]
     fn image_detection_uses_file_contents() {
         for (prefix, expected) in [
             (&b"\x89PNG\r\n\x1a\n"[..], "image/png"),
@@ -738,7 +779,7 @@ mod tests {
         for online in [false, true] {
             let doc = Document {
                 media: None,
-                node: Node(String::new()),
+                node: Node::local(String::new()),
                 body: b"GIF89a".to_vec(),
                 kind: "image/gif",
                 dir: None,

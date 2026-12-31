@@ -1,6 +1,7 @@
 use crate::{
     app::{State, Tab},
     chain::*,
+    connections::Connection,
     kubo::*,
     library::*,
     ui,
@@ -41,6 +42,47 @@ fn rpc_defaults_migrate_without_replacing_saved_overrides() -> anyhow::Result<()
     current.settings.rpc = OLD.into();
     db.save(&current)?;
     assert_eq!(Store::reopen(&path)?.1.settings.rpc, OLD);
+    Ok(())
+}
+
+#[test]
+fn legacy_kubo_migration_is_local_only_and_read_only_until_saved() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let path = home.path().join("library.sqlite");
+    let db = Store::open(&path)?;
+    let mut legacy = serde_json::to_value(db.load()?)?;
+    legacy["settings"].as_object_mut().unwrap().remove("nodes");
+    for url in [
+        "",
+        "http://other.example:5001",
+        "https://example.org",
+        "http://user:pass@127.0.0.1:5001",
+        "http://127.0.0.1:5001/",
+    ] {
+        legacy["settings"]["external"] = url.into();
+        let body = legacy.to_string();
+        db.0.execute("UPDATE catalog SET body=?1", [&body])?;
+        let (_, migrated) = Store::reopen(&path)?;
+        assert_eq!(
+            db.0.query_row("SELECT body FROM catalog", [], |row| row
+                .get::<_, String>(0))?,
+            body
+        );
+        let again = db.load()?;
+        assert_eq!(migrated.settings.nodes, again.settings.nodes);
+        if url == "http://127.0.0.1:5001/" {
+            assert_eq!(again.settings.nodes.len(), 1);
+            let added = &again.settings.nodes[0];
+            assert_eq!(added.url, "http://127.0.0.1:5001");
+            assert!(added.enabled && !added.id.is_empty() && added.credential.is_none());
+        } else {
+            assert!(again.settings.nodes.is_empty());
+        }
+        db.save(&again)?;
+        let saved = db.load()?;
+        assert_eq!(saved.settings.nodes, again.settings.nodes);
+        assert_eq!(serde_json::to_value(saved)?["settings"]["external"], "");
+    }
     Ok(())
 }
 
@@ -620,7 +662,7 @@ fn sync_restore_shared_pins_and_preserve_unmanaged() {
     second.node.pin(&independent, "another app").unwrap();
     let db = Store::open(&home.path().join("catalog.sqlite")).unwrap();
     let mut lib = db.load().unwrap();
-    lib.settings.external = second.node.0.clone();
+    lib.settings.nodes = vec![Connection::legacy(second.node.url.clone())];
     let mut worker = Engine {
         db,
         local: first.node.clone(),
@@ -646,11 +688,11 @@ fn sync_restore_shared_pins_and_preserve_unmanaged() {
     assert_eq!(second.node.cat(&cid, 32).unwrap(), b"instance one");
     assert!(!first.node.pins().unwrap().contains_key(&independent));
     second.node.unpin(&cid).unwrap();
-    lib.settings.external = "http://127.0.0.1:1".into();
+    lib.settings.nodes[0].url = "http://127.0.0.1:1".into();
     worker.reconcile(&lib, 0, |_| {}).unwrap();
     assert!(!worker.snap.ready(&w));
     assert!(first.node.pins().unwrap().contains_key(&cid));
-    lib.settings.external = second.node.0.clone();
+    lib.settings.nodes = vec![Connection::legacy(second.node.url.clone())];
     worker.reconcile(&lib, 0, |_| {}).unwrap();
     assert!(worker.snap.ready(&w));
     lib.add(
@@ -685,6 +727,114 @@ fn sync_restore_shared_pins_and_preserve_unmanaged() {
     assert_eq!(second.node.pins().unwrap()[&independent], "another app");
     assert!(!first.node.pins().unwrap().contains_key(&independent));
 }
+
+#[test]
+#[ignore = "uses three offline Kubo processes"]
+fn sync_enabled_nodes_survives_offline_targets_and_configuration_changes() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let repo = home.path().join("local");
+    let local = Daemon::start(&repo, true)?;
+    let a = Daemon::start(&home.path().join("a"), true)?;
+    let b = Daemon::start(&home.path().join("b"), true)?;
+    let cid = local_add(&repo, "one.txt", b"replicate");
+    let independent = local_add(&home.path().join("b"), "two.txt", b"independent");
+    b.node.pin(&independent, "another app")?;
+    let db = Store::open(&home.path().join("catalog.sqlite"))?;
+    let mut lib = db.load()?;
+    let config = |id: &str, url: &str| Connection {
+        id: id.into(),
+        name: id.into(),
+        ..Connection::legacy(url.into())
+    };
+    lib.settings.nodes = vec![
+        config("a", &a.node.url),
+        config("offline", "http://127.0.0.1:1"),
+        Connection {
+            auth: crate::connections::Auth::Bearer,
+            ..config("no-key", "https://missing-key.invalid")
+        },
+        config("b", &b.node.url),
+    ];
+    let mut worker = Engine {
+        db,
+        local: local.node.clone(),
+        snap: Snapshot::default(),
+        revision: Arc::default(),
+    };
+    let work = Work {
+        title: "one".into(),
+        paths: vec![cid.clone()],
+        fingerprint: cid.clone(),
+        ..Default::default()
+    };
+    lib.add(vec![work.clone()], None, Default::default());
+    worker.db.save(&lib)?;
+    lib = worker.db.load()?;
+    worker.reconcile(&lib, 0, |_| {})?;
+    let snap = &worker.snap;
+    assert_eq!(snap.node_ids, ["", "a", "offline", "no-key", "b"]);
+    assert_eq!(snap.nodes.len(), 5);
+    assert_eq!(snap.pins.len(), 5);
+    assert_eq!(snap.targets.len(), 5);
+    for i in [2, 3] {
+        assert!(snap.nodes[i].starts_with("offline"));
+        assert!(snap.targets[i].is_none() && snap.pins[i].is_empty());
+    }
+    assert!(snap.nodes[3].contains("credential"));
+    assert_eq!(snap.targets[4].as_ref().unwrap().url, b.node.url);
+    // A pin held only by a later remote can be read even when earlier
+    // nodes are offline. Disabling it invalidates that cached route at once.
+    let mut rt = library_ui(Store::open(std::path::Path::new(":memory:"))?, lib.clone());
+    rt.update(|s, _| {
+        s.node = Some(local.node.clone());
+        s.snap = snap.clone();
+    });
+    let holder = rt.state.file_node(&independent).unwrap();
+    assert_eq!(holder.url, b.node.url);
+    assert_eq!(holder.cat(&independent, 20)?, b"independent");
+    rt.update(|s, _| s.toggle_node("b"));
+    assert_eq!(
+        rt.state.file_node(&independent).unwrap().url,
+        local.node.url
+    );
+    assert!(!snap.ready(&work));
+    for n in [&local.node, &a.node, &b.node] {
+        assert_eq!(n.pins()?[&cid], lib.tag);
+        assert_eq!(n.cat(&cid, 16)?, b"replicate");
+    }
+
+    // Disabled nodes do not count towards readiness and are left untouched.
+    for connection in &mut lib.settings.nodes[..3] {
+        connection.enabled = false;
+    }
+    worker.reconcile(&lib, 0, |_| {})?;
+    assert_eq!(worker.snap.node_ids, ["", "b"]);
+    assert!(worker.snap.ready(&work));
+    lib.items.clear();
+    let revision = worker.revision.clone();
+    worker.reconcile(&lib, 0, |_| {
+        revision.store(1, std::sync::atomic::Ordering::Release)
+    })?;
+    // A newer configuration arrived while this generation was running.
+    assert!(local.node.pins()?.contains_key(&cid));
+    assert!(b.node.pins()?.contains_key(&cid));
+    worker.reconcile(&lib, 1, |_| {})?;
+    assert!(!local.node.pins()?.contains_key(&cid));
+    assert!(!b.node.pins()?.contains_key(&cid));
+    assert_eq!(a.node.pins()?[&cid], lib.tag);
+    assert_eq!(b.node.pins()?[&independent], "another app");
+
+    // Re-enable a node and remove the other. The removed node keeps its
+    // independent pin and the re-enabled node releases only our stale pin.
+    lib.settings.nodes.truncate(1);
+    lib.settings.nodes[0].enabled = true;
+    worker.reconcile(&lib, 1, |_| {})?;
+    assert_eq!(worker.snap.node_ids, ["", "a"]);
+    assert!(!a.node.pins()?.contains_key(&cid));
+    assert_eq!(b.node.pins()?[&independent], "another app");
+    Ok(())
+}
+
 #[test]
 fn address_forms() {
     let cid = "QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn";
@@ -727,7 +877,12 @@ fn example_metadata() {
     };
     let names = std::collections::HashMap::from([(t.contract.clone(), name)]);
     let res = c
-        .artworks(&Node("http://127.0.0.1:1".into()), &[t], &names, false)
+        .artworks(
+            &Node::local("http://127.0.0.1:1".into()),
+            &[t],
+            &names,
+            false,
+        )
         .unwrap()
         .remove(0);
     let w = res.unwrap();

@@ -1,3 +1,5 @@
+mod nodes;
+
 use super::*;
 use crate::app::files::LocalPin;
 use rune_kit_core::{Checkbox, SegmentedControl, Switch, headless::Dialog};
@@ -131,40 +133,14 @@ fn settings(s: &State, p: Style) -> El {
         .gap(12.)
         .child(setting("Appearance", themes))
         .child(setting("Launch at login", login))
-        .child(caption("Only connection changes need saving.", p))
+        .child(caption(
+            "Appearance and login changes apply immediately.",
+            p,
+        ))
         .child(rule(p))
         .child(updates::settings(s, p))
         .child(rule(p))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .child(p.label("IPFS nodes", 16., 600., p.fg))
-                .child(gap())
-                .child(
-                    small(p, "sync", "Check nodes now", |s, _| s.retry())
-                        .disabled(!s.snap.pending.is_empty()),
-                ),
-        );
-    for node in &s.snap.nodes {
-        let color = if node.contains("offline") {
-            p.warning
-        } else {
-            p.muted
-        };
-        body = body.child(p.label(node, 13., 400., color).wrap().w_full())
-    }
-    if let Some(node) = &s.node {
-        body = body.child(caption(
-            &format!(
-                "{}   ·   {} peers   ·   {} stored",
-                node.0,
-                s.snap.peers,
-                bytes(s.snap.bytes)
-            ),
-            p,
-        ))
-    }
+        .child(nodes::list(s, p));
     let folder = press(p, "folder", "Open data folder", |s, _| {
         if let Err(e) = open::that(&s.root) {
             s.notice = e.to_string()
@@ -194,19 +170,6 @@ fn settings(s: &State, p: Style) -> El {
             .child(quit)
     };
     body = body
-        .child(field(
-            s,
-            p,
-            &s.external,
-            "external",
-            "http://127.0.0.1:5001",
-            |s| &mut s.external,
-            save_connections,
-        ))
-        .child(caption(
-            "Only pins managed by Archivist sync across nodes.",
-            p,
-        ))
         .child(rule(p))
         .child(p.label("Ethereum connections", 16., 600., p.fg))
         .child(caption(
@@ -241,14 +204,25 @@ fn settings(s: &State, p: Style) -> El {
         ))
         .child(utilities.gap(12.))
         .child(el().h(4.));
-    stack().h(590.).child(body).child(rule(p)).child(actions(
-        p,
-        "Save connections",
-        save_connections,
-    ))
+    let controls = if ethereum_edited(s) {
+        actions(p, "Save Ethereum settings", save_connections)
+    } else {
+        row()
+            .w_full()
+            .child(gap())
+            .child(primary(p, "confirm", "Done", save_connections))
+    };
+    stack().h(590.).child(body).child(rule(p)).child(controls)
+}
+
+fn ethereum_edited(s: &State) -> bool {
+    s.api.text != s.key_value || s.rpc.text != s.lib.settings.rpc
 }
 
 fn save_connections(s: &mut State, tx: &mut Tx) {
+    if !ethereum_edited(s) {
+        return s.back();
+    }
     s.settings();
     if let Some((key, _)) = &s.field_error {
         tx.focus_in_and_reveal(*key, "input", true)
@@ -1537,7 +1511,10 @@ pub(super) fn panel(
             }
             None => ("Pin", pin(s, p)),
         },
-        Panel::Settings => ("Settings", settings(s, p)),
+        Panel::Settings => match &s.node_editor {
+            Some(editor) => nodes::dialog(s, p, editor),
+            None => ("Settings", settings(s, p)),
+        },
         Panel::UpdateConsent => ("Check for updates automatically?", update_consent(p)),
         Panel::Scope => ("Pin", scope(s, p)),
         Panel::Review => ("Review import", review(s, p)),
@@ -1619,11 +1596,18 @@ pub(super) fn panel(
                 } else {
                     el().key("copy-idle")
                 })
-                .child(glyph(s, p, "x", "close", "Close", dismiss)),
+                .child(
+                    glyph(s, p, "x", "close", "Close", dismiss)
+                        .disabled(s.node_editor.as_ref().is_some_and(|e| e.busy)),
+                ),
         )
         .child(
             content
-                .key(format!("dialog-body-{:?}", s.panel))
+                .key(match &s.node_editor {
+                    Some(e) if e.confirming => "dialog-remove-node".to_owned(),
+                    Some(_) => "dialog-edit-node".to_owned(),
+                    None => format!("dialog-body-{:?}", s.panel),
+                })
                 .shrink()
                 .min_h(0.),
         );

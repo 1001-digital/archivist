@@ -3,6 +3,7 @@ use crate::app::files::LocalPin;
 use crate::library::{Library, Source, Store};
 use rune::rune_json::Value;
 
+mod nodes;
 mod updates;
 
 fn app() -> Runtime<State> {
@@ -812,12 +813,12 @@ fn settings_and_account_validation_target_the_editor() {
     let tree = rune::rune_json::to_string(&rt.accessibility_json()).unwrap();
     assert!(!tree.contains("session-value"));
     rt.update(|s, _| {
-        s.external = TextEdit::new("not a node");
+        s.rpc = TextEdit::new("not a URL").secure();
         s.api = TextEdit::new("unsaved").secure();
     });
     rt.frame(0.);
     rt.click("confirm");
-    assert_eq!(rt.state.field_error.as_ref().unwrap().0, "external");
+    assert_eq!(rt.state.field_error.as_ref().unwrap().0, "rpc");
     assert_eq!(focused(&rt).as_deref(), Some("input"));
     rt.click("cancel");
     rt.click("settings");

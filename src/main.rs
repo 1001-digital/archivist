@@ -1,5 +1,6 @@
 mod app;
 mod chain;
+mod connections;
 mod kubo;
 mod library;
 mod media;
@@ -334,6 +335,8 @@ fn main() -> anyhow::Result<()> {
                 }),
                 ("dark", |s| s.lib.settings.theme = 2),
                 ("settings", |s| s.panel = Panel::Settings),
+                ("nodes", |s| s.sample_nodes(false)),
+                ("edit-node", |s| s.sample_nodes(true)),
                 ("sample", |s| s.sample()),
                 ("collections", |s| {
                     s.sample();

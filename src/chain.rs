@@ -1215,7 +1215,7 @@ mod tests {
         });
         let art = c
             .fetch_work(
-                &Node(String::new()),
+                &Node::local(String::new()),
                 &t,
                 "Checks",
                 Err(anyhow!("reverted")),
@@ -1270,7 +1270,7 @@ mod tests {
         let chain = Chain::new(String::new(), String::new());
         let err = chain
             .fetch_work(
-                &Node(String::new()),
+                &Node::local(String::new()),
                 &t,
                 "Test",
                 Ok("data:application/json,not-json".into()),
@@ -1313,7 +1313,7 @@ mod tests {
         rt.update(|s, _| {
             s.sample();
             s.lib.settings.rpc = rpc.url;
-            s.node = Some(Node(String::new()));
+            s.node = Some(Node::local(String::new()));
             for e in s.lib.items.iter_mut().take(3) {
                 e.work.image.clear();
                 e.work.issue = "Old failure".into();

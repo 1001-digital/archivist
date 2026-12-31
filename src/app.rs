@@ -1,5 +1,7 @@
 mod collections;
+mod connection_changes;
 pub mod files;
+pub mod nodes;
 mod refresh;
 mod retries;
 use crate::{
@@ -134,7 +136,7 @@ pub struct State {
     pub query: TextEdit,
     pub search_draft: TextEdit,
     pub rpc: TextEdit,
-    pub external: TextEdit,
+    pub node_editor: Option<nodes::Editor>,
     pub api: TextEdit,
     pub notice: String,
     pub field_error: Option<(&'static str, String)>,
@@ -218,7 +220,7 @@ impl State {
             query: TextEdit::new(""),
             search_draft: TextEdit::new(""),
             rpc: TextEdit::new(&lib.settings.rpc).secure(),
-            external: TextEdit::new(lib.settings.external.clone()),
+            node_editor: None,
             api: TextEdit::new(&key_value).secure(),
             lib,
             db,
@@ -298,7 +300,7 @@ impl State {
                 };
                 let mut engine = Engine {
                     db,
-                    local: Node(String::new()),
+                    local: Node::local(String::new()),
                     snap,
                     revision: rev.clone(),
                 };
@@ -507,6 +509,9 @@ impl State {
         }
     }
     pub fn show(&mut self, p: Panel, tx: &mut Tx) {
+        if self.node_editor.is_some() {
+            return;
+        }
         if self.local_pin.is_some() && self.scan.is_some() {
             return;
         }
@@ -541,7 +546,6 @@ impl State {
             Panel::Settings => {
                 self.api = TextEdit::new(&self.key_value).secure();
                 self.rpc = TextEdit::new(&self.lib.settings.rpc).secure();
-                self.external = TextEdit::new(&self.lib.settings.external);
             }
             Panel::Search => {
                 self.search_draft = TextEdit::new(&self.query.text);
@@ -564,6 +568,9 @@ impl State {
         self.broken_reason = None;
     }
     pub fn goto(&mut self, t: Tab) {
+        if self.node_editor.is_some() {
+            return;
+        }
         self.drop_hover = false;
         self.new_pin_request();
         self.field_error = None;
@@ -593,6 +600,10 @@ impl State {
         self.load_thumbs()
     }
     pub fn back(&mut self) {
+        if self.node_editor.is_some() {
+            self.cancel_node();
+            return;
+        }
         self.field_error = None;
         self.sort_menu.close();
         if self.panel != Panel::None {
@@ -630,11 +641,7 @@ impl State {
     pub fn settings(&mut self) {
         self.notice.clear();
         self.field_error = None;
-        let ext = self.external.text.trim();
-        if !ext.is_empty()
-            && let Err(e) = kubo::local_url(ext)
-        {
-            self.field_error = Some(("external", e.to_string()));
+        if self.node_editor.is_some() {
             return;
         }
         let Some(rpc) = rpc_override(&self.rpc.text) else {
@@ -646,7 +653,6 @@ impl State {
         };
         let previous = self.lib.settings.clone();
         self.lib.settings.rpc = rpc;
-        self.lib.settings.external = ext.into();
         if !self.persist(false) {
             self.lib.settings = previous;
             return;
@@ -1030,10 +1036,15 @@ impl State {
     }
     pub fn file_node(&self, cid: &str) -> Option<Node> {
         let root = self.folders.first().map_or(cid, |(f, _)| &f.cid);
-        if self.snap.pins.get(1).is_some_and(|p| p.contains_key(root))
-            && !self.snap.pins[0].contains_key(root)
-        {
-            return kubo::local_url(&self.lib.settings.external).ok().map(Node);
+        // A disabled or edited endpoint must never receive reads via an old snapshot.
+        if !self.snap.pins.first().is_some_and(|p| p.contains_key(root)) {
+            for (i, pins) in self.snap.pins.iter().enumerate().skip(1) {
+                if pins.contains_key(root)
+                    && let Some(Some(target)) = self.snap.targets.get(i)
+                {
+                    return Some(target.clone());
+                }
+            }
         }
         self.node.clone()
     }
@@ -1536,13 +1547,7 @@ impl State {
                     }
                 };
                 let dest = folder.join(format!("{cid}.{ext}"));
-                let url = format!("{}/api/v0/cat", n.0);
-                let mut stream = kubo::client(600)
-                    .post(url)
-                    .query("arg", &f.cid)
-                    .send_empty()?
-                    .into_body()
-                    .into_reader();
+                let mut stream = n.cat_stream(&f.cid)?;
                 let mut out = std::fs::File::create_new(&dest)?;
                 if let Err(e) = std::io::copy(&mut stream, &mut out) {
                     let _ = std::fs::remove_file(&dest);

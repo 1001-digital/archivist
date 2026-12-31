@@ -61,7 +61,7 @@ impl Node {
     ) -> Result<File> {
         check(cancel)?;
         let port = self
-            .0
+            .url
             .strip_prefix("http://127.0.0.1:")
             .and_then(|s| s.parse::<u16>().ok())
             .context("Local imports require the bundled node")?;
@@ -140,7 +140,7 @@ mod tests {
         fs::create_dir(&folder)?;
         let file = home.path().join("file");
         fs::write(&file, "test")?;
-        let node = Node("http://127.0.0.1:0".into());
+        let node = Node::local("http://127.0.0.1:0".into());
         let cancel = AtomicBool::new(false);
         let error = |path: &Path, directory| {
             node.add_local(data.path(), path, directory, &cancel)
@@ -208,7 +208,7 @@ mod tests {
     #[ignore = "uses the bundled Kubo CLI against a stalled loopback endpoint"]
     fn cancel_during_add() -> Result<()> {
         let socket = std::net::TcpListener::bind("127.0.0.1:0")?;
-        let node = Node(format!("http://{}", socket.local_addr()?));
+        let node = Node::local(format!("http://{}", socket.local_addr()?));
         let file = tempfile::NamedTempFile::new()?;
         let data = tempfile::tempdir()?;
         let cancel = AtomicBool::new(false);

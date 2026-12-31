@@ -330,7 +330,13 @@ fn field(
         "owner" | "address" => "Ethereum address or ENS name",
         "search-input" => "Search term",
         "token-ids" => "Token IDs or ranges",
-        "external" => "Additional Kubo API · Optional",
+        "node-name" => "Node name",
+        "node-url" => "Kubo API URL",
+        "node-username" => "Username",
+        "node-header" => "API key header",
+        "node-token" => "Bearer token",
+        "node-password" => "Password",
+        "node-key" => "API key",
         "rpc" => "Ethereum mainnet RPC · Optional",
         "api" => "EVM.NOW discovery key · Optional",
         _ => hint,
@@ -346,7 +352,13 @@ fn field(
         .label(title)
         .placeholder(hint)
         .on_edit(edit)
-        .on_change(|s: &mut State, _: &mut Tx| s.field_error = None)
+        .disabled(s.node_editor.as_ref().is_some_and(|editor| editor.busy))
+        .on_change(|s: &mut State, _: &mut Tx| {
+            s.field_error = None;
+            if let Some(editor) = &mut s.node_editor {
+                editor.result = None;
+            }
+        })
         .invalid(error.is_some())
         .on_submit(on_enter);
     if model.is_secure() {
@@ -503,7 +515,12 @@ fn footer(s: &State, p: Style, summary: String) -> El {
         } else {
             ("Offline", p.danger)
         }
-    } else if s.snap.nodes.iter().any(|v| v.contains("offline")) {
+    } else if s
+        .snap
+        .nodes
+        .iter()
+        .any(|v| v.starts_with("offline") || v.starts_with("Sync pending"))
+    {
         ("Sync pending", p.warning)
     } else {
         ("Online", p.success)

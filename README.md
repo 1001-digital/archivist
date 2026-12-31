@@ -81,7 +81,9 @@ Archivist reads token metadata for the whole account. An item without readable m
 
 **Activity** lists only works with IPFS jobs. Use it to pause, resume, retry, or remove an entry. **Files** lists local files, directories and independent pins. Inspect JSON, copy CIDs or save a file to Downloads. **Expand HTML** enlarges a running preview without restarting it. Escape restores the preview, then returns to the file details on the next press. **Pin…** in Files also accepts a contract address for a manual import, including decimal token IDs and ranges. Manual imports have a review step.
 
-The bundled node runs on loopback. An optional additional Kubo API such as `http://127.0.0.1:5001` can be set under **Settings → IPFS nodes**. Open Settings with the gear in the toolbar. Appearance and launch at login apply immediately. Choose **Save connections** to apply endpoint and credential edits. Managed pins sync between connected nodes. The worker retries unavailable files, repairs missing managed pins and preserves unrelated pins. Closing the window keeps the node running when the tray is available. Quit Archivist to stop the bundled node.
+Archivist runs its own local Kubo node. Under **Settings → IPFS nodes → Add node**, connect additional local or remote nodes to keep more copies of your pins. Remote connections require HTTPS. You can use a bearer token, Basic Auth or a custom API key. Archivist saves node credentials in the system keychain. See [Connect a Kubo node](docs/nodes.md) for private networks, access permissions and troubleshooting.
+
+Choose **Save node** to apply node edits. The sync switches take effect immediately. Archivist retries unavailable files, repairs missing managed pins and preserves unrelated pins. Closing the window keeps the node running when the tray is available. Quit Archivist to stop the bundled node.
 
 Use **Settings → Open data folder** to find `library.sqlite`, the `inline/` cache and the `kubo/` repository. Back them up with the app stopped. Protect the node identity and credentials in any saved RPC URL. Removing entries may leave cached bytes on disk. Unpinning makes unused IPFS blocks eligible for later garbage collection.
 
@@ -103,7 +105,7 @@ On Debian 12 install the Linux dependencies with
 
 ```sh
 sudo apt install build-essential cmake pkg-config git curl perl zstd libwebkit2gtk-4.1-dev \
-  libxkbcommon-dev libxkbcommon-x11-0 libfontconfig1-dev mesa-vulkan-drivers \
+  libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-0 libfontconfig1-dev mesa-vulkan-drivers \
   gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 ```
 
@@ -130,7 +132,7 @@ scripts/smoke.sh
 target/debug/archivist --scene collections --theme light --size 1120x820 --scale 2 --snap docs/collections.png --at 0.6 --settle
 ```
 
-Ignored offline tests require Kubo and use temporary repositories. The separate example tests contact live Ethereum, EVM.NOW, IPFS and Arweave services. The viewer smoke test requires a desktop and uses an isolated offline profile. Snapshot scenes use generated sample works.
+Ignored offline tests use temporary Kubo repositories. The local HTTPS test also uses Python 3 and the OpenSSL command-line tools. The separate example tests contact live Ethereum, EVM.NOW, IPFS and Arweave services. The viewer smoke test requires a desktop and uses an isolated offline profile. Snapshot scenes use generated sample works.
 
 | Environment variable | Purpose |
 | --- | --- |

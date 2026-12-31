@@ -27,7 +27,8 @@ fn daily_checks_require_consent_and_do_not_save_connection_edits() {
     assert!(rt.state.updates.automatic);
     assert_eq!(rt.state.panel, Panel::None);
     rt.click("settings");
-    rt.update(|s, _| s.external = TextEdit::new("unsaved endpoint"));
+    let initial = rt.state.lib.settings.rpc.clone();
+    rt.update(|s, _| s.rpc = TextEdit::new("unsaved endpoint").secure());
     rt.frame(0.);
     assert_eq!(
         find(&rt.accessibility_json(), "update-auto").unwrap()["role"],
@@ -35,8 +36,8 @@ fn daily_checks_require_consent_and_do_not_save_connection_edits() {
     );
     rt.click("update-auto");
     assert!(!rt.state.updates.automatic);
-    assert!(rt.state.lib.settings.external.is_empty());
-    assert_eq!(rt.state.external.text, "unsaved endpoint");
+    assert!(rt.state.lib.settings.rpc == initial);
+    assert_eq!(rt.state.rpc.text, "unsaved endpoint");
     assert_eq!(rt.state.panel, Panel::Settings);
 }
 
@@ -93,14 +94,14 @@ fn restart_waits_for_work_and_connection_edits_then_requires_a_new_click() {
     rt.click("settings");
     assert!(disabled(&rt, "update-restart"));
     assert!(rt.presented("update-blocker").is_some());
-    rt.update(|s, _| {
+    rt.update(|s, tx| {
         s.cancel_scan();
-        s.external = TextEdit::new("unsaved");
+        s.edit_node(None, tx);
     });
     rt.frame(0.);
-    assert!(disabled(&rt, "update-restart"));
+    assert!(rt.state.update_blocker().is_some());
     rt.update(|s, _| {
-        s.external.clear();
+        s.cancel_node();
         s.rpc = TextEdit::new("https://rpc.example.org").secure();
     });
     rt.frame(0.);

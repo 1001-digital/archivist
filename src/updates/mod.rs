@@ -390,7 +390,7 @@ impl State {
         if self.panel == Panel::Settings
             && (self.api.text != self.key_value
                 || self.rpc.text != self.lib.settings.rpc
-                || self.external.text != self.lib.settings.external)
+                || self.node_editor.is_some())
         {
             return Some("Save or discard your connection changes before restarting.");
         }

@@ -1,11 +1,15 @@
 mod local;
+#[cfg(test)]
+mod tests;
+mod transport;
+
+pub use transport::{Node, endpoint};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs,
-    io::Read,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::Duration,
@@ -70,8 +74,6 @@ pub fn local_url(s: &str) -> Result<String> {
     );
     Ok(u.as_str().trim_end_matches('/').to_owned())
 }
-#[derive(Clone, Debug)]
-pub struct Node(pub String);
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct File {
     pub cid: String,
@@ -96,6 +98,29 @@ impl File {
             .next()
     }
 }
+// cid::Cid also parses URLs containing /ipfs/. RPC fields must be bare CIDs.
+fn node_cid(value: &str) -> Result<cid::Cid> {
+    ensure!(
+        value.len() <= 256 && !value.contains('/'),
+        "Invalid CID from node"
+    );
+    value.parse().map_err(|_| anyhow!("Invalid CID from node"))
+}
+
+fn check_stat(path: &str, hash: &str) -> Result<()> {
+    let resolved = node_cid(hash)?;
+    if !path.contains('/') {
+        // A path can resolve to a child block. A bare CID can only change its
+        // text encoding or version, never its codec or multihash.
+        let expected = node_cid(path)?;
+        ensure!(
+            resolved.codec() == expected.codec() && resolved.hash() == expected.hash(),
+            "Kubo returned a different CID"
+        );
+    }
+    Ok(())
+}
+
 impl Node {
     pub fn file_type(&self, file: &File) -> Result<&'static str> {
         if file.dir {
@@ -109,48 +134,6 @@ impl Node {
         }
         let prefix = self.local_prefix(&file.cid)?;
         Ok(crate::viewer::mime(&file.name, &prefix))
-    }
-    pub fn read(
-        &self,
-        op: &str,
-        args: &[(&str, &str)],
-        limit: u64,
-        seconds: u64,
-    ) -> Result<Vec<u8>> {
-        let mut u = Url::parse(&format!("{}/api/v0/{op}", self.0))?;
-        u.query_pairs_mut().extend_pairs(args.iter().copied());
-        let res = client(seconds)
-            .post(u.as_str())
-            .config()
-            .http_status_as_error(false)
-            .build()
-            .send_empty()?;
-        let status = res.status();
-        let mut bytes = Vec::new();
-        res.into_body()
-            .into_reader()
-            .take(limit + 1)
-            .read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() as u64 <= limit,
-            "File exceeds the preview limit"
-        );
-        if !status.is_success() {
-            let v = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
-            bail!(
-                "Kubo {op}: {}",
-                v["Message"].as_str().unwrap_or("request failed")
-            )
-        }
-        Ok(bytes)
-    }
-    pub fn rpc(&self, op: &str, args: &[(&str, &str)], seconds: u64) -> Result<Value> {
-        Ok(serde_json::from_slice(&self.read(
-            op,
-            args,
-            64 << 20,
-            seconds,
-        )?)?)
     }
     pub fn id(&self) -> Result<String> {
         self.rpc("id", &[], 3)?["ID"]
@@ -171,7 +154,7 @@ impl Node {
             30,
         )?;
         let cid = v["Hash"].as_str().context("Missing CID")?.to_owned();
-        ensure!(cid.parse::<cid::Cid>().is_ok(), "Invalid CID from node");
+        check_stat(path, &cid)?;
         let name = path.rsplit('/').next().unwrap_or(path).to_owned();
         let dir = v["Type"] == "directory";
         Ok(File {
@@ -191,8 +174,10 @@ impl Node {
             .into_iter()
             .flatten()
             .filter_map(|l| {
+                let cid = l["Hash"].as_str()?;
+                node_cid(cid).ok()?;
                 Some(File {
-                    cid: l["Hash"].as_str()?.into(),
+                    cid: cid.into(),
                     name: l["Name"].as_str()?.into(),
                     size: l["Size"].as_u64().unwrap_or_default(),
                     dir: l["Type"] == 1,
@@ -205,11 +190,16 @@ impl Node {
         let mut all = BTreeMap::new();
         for kind in ["recursive", "direct"] {
             let v = self.rpc("pin/ls", &[("type", kind), ("names", "true")], 15)?;
-            if let Some(map) = v["Keys"].as_object() {
-                for (cid, item) in map {
-                    ensure!(cid.parse::<cid::Cid>().is_ok(), "Unexpected pin CID");
-                    all.insert(cid.clone(), item["Name"].as_str().unwrap_or("").into());
-                }
+            // Kubo omits the Keys field entirely for an empty pin class.
+            if v.as_object().is_some_and(serde_json::Map::is_empty) {
+                continue;
+            }
+            let map = v["Keys"]
+                .as_object()
+                .context("Kubo pin/ls: invalid pin list")?;
+            for (cid, item) in map {
+                node_cid(cid)?;
+                all.insert(cid.clone(), item["Name"].as_str().unwrap_or("").into());
             }
         }
         Ok(all)
@@ -343,7 +333,7 @@ impl Daemon {
                 && let Some(port) = s.trim().strip_prefix("/ip4/127.0.0.1/tcp/")
                 && let Ok(port) = port.parse::<u16>()
             {
-                let node = Node(format!("http://127.0.0.1:{port}"));
+                let node = Node::local(format!("http://127.0.0.1:{port}"));
                 if let Ok(id) = node.id()
                     && expect == id
                 {
@@ -370,38 +360,5 @@ impl Drop for Daemon {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
-    }
-}
-
-impl Node {
-    /// Move verified blocks directly between loopback nodes. Import without
-    /// pinning so the destination can apply the library's ownership tag.
-    pub fn copy_from(&self, source: &Node, cid: &str) -> Result<()> {
-        let car = client(600)
-            .post(format!("{}/api/v0/dag/export", source.0))
-            .query("arg", cid)
-            .query("offline", "true")
-            .send_empty()?
-            .into_body()
-            .into_reader();
-        let boundary = format!(
-            "archivist-{:016x}",
-            getrandom::u64().map_err(|_| anyhow!("No system randomness"))?
-        );
-        let start = format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"blocks.car\"\r\nContent-Type: application/vnd.ipld.car\r\n\r\n"
-        );
-        let end = format!("\r\n--{boundary}--\r\n");
-        let mut payload = start.as_bytes().chain(car).chain(end.as_bytes());
-        let res = client(600)
-            .post(format!("{}/api/v0/dag/import", self.0))
-            .query("pin-roots", "false")
-            .header(
-                "Content-Type",
-                format!("multipart/form-data; boundary={boundary}"),
-            )
-            .send(ureq::SendBody::from_reader(&mut payload))?;
-        let _ = res.into_body().read_to_vec()?;
-        Ok(())
     }
 }

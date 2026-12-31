@@ -5,7 +5,7 @@ Archivist uses [Rune Update](../src/updates/) for official macOS and Linux build
 ## What users see
 
 1. Install an official build. On macOS, open the DMG, drag **Archivist** into Applications and eject the disk image. On Linux, extract the tarball and run `./install-for-me.sh` to create a per-user installation and desktop entry. Older copies need this one manual upgrade.
-2. On the second interactive launch, Archivist asks **Check for updates automatically?** Daily checks are opt-in. **Settings → Updates** shows the installed version, a daily check switch and a **Check for updates** button. Changes take effect independently of **Save connections**.
+2. On the second interactive launch, Archivist asks **Check for updates automatically?** Daily checks are opt-in. **Settings → Updates** shows the installed version, a daily check switch and a **Check for updates** button. Changes take effect independently of node and Ethereum settings.
 3. When a release is available, a badge on Settings and a tray entry point to the version, release notes and download size. Choose **Download update** or **Later**. After verification, choose **Restart and update** or **Later**. Closing a window never grants restart permission.
 4. If work is active or connection edits are unsaved, the restart button explains what needs to finish. Restarting still requires a click.
 
@@ -52,7 +52,7 @@ A candidate must be a newer stable version with a higher sequence than the insta
 ## Safe restart and recovery
 
 - **Before quitting**, check disk space, outstanding scans, imports, exports, pin writes and unsaved settings. Defer if another profile is running from the same installation. Block new work during handoff. Route the update through Rune’s quit consent and [Archivist shutdown](../src/app.rs). Wait for the old process and profile lock to clear before the replacement accesses the library. Stop only the app-owned daemon.
-- **At launch**, verify the catalog, resolved files, library ownership tag and expected Kubo peer identity before resuming reconciliation. Preserve the active profile, pins, inline data, login settings and external node configuration. An unavailable external node must not block startup.
+- **At launch**, verify the catalog, resolved files, library ownership tag and expected Kubo peer identity before resuming reconciliation. Preserve the active profile, pins, inline data, login settings and all saved node connections. An unavailable external node must not block startup.
 - **For the first release**, allow only backward-compatible SQLite, serialized catalog and Kubo formats. Keep [Kubo’s automatic migrations disabled](../src/kubo.rs). A format change needs its own tested migration and recovery path with a [WAL-safe SQLite backup](https://www.sqlite.org/backup.html) and an offline repository backup where applicable.
 - **On failure**, keep the existing version on verification or staging errors. Restore the previous app and bundled Kubo together on failed startup. Stop retry loops and offer manual recovery. For a bad public release, follow [release recovery](release.md#retry-and-recovery) and issue a corrected higher version and sequence. Never silently downgrade a profile.
 
