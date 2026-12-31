@@ -295,6 +295,7 @@ impl State {
         let dir = self.root.clone();
         let h = self.h.clone();
         let rev = self.revision.clone();
+        let sessions = self.snap.sessions.clone();
         let (send, recv) = mpsc::channel::<u64>();
         self.sync = Some(send);
         let offline = std::env::var_os("ARCHIVIST_OFFLINE").is_some();
@@ -303,6 +304,7 @@ impl State {
                 let db = Store::open(&dir.join("library.sqlite"))?;
                 let snap = Snapshot {
                     files: db.files()?,
+                    sessions,
                     ..Default::default()
                 };
                 let mut engine = Engine {
@@ -360,6 +362,7 @@ impl State {
     pub fn stop(&mut self) {
         self.cancel_scan();
         self.revision.store(u64::MAX, Ordering::Release);
+        self.snap.sessions.clear();
         self.sync = None;
         self.file_player = None;
         self.player = Playback::default();

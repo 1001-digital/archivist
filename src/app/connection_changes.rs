@@ -98,6 +98,11 @@ impl State {
         }
         self.node_editor = None;
         self.notice.clear();
+        let nodes = self.lib.settings.nodes.clone();
+        self.snap
+            .sessions
+            .clone()
+            .update(&previous, &nodes, || self.retry());
         for old in previous {
             if old.credential.is_some()
                 && !self
@@ -126,7 +131,6 @@ impl State {
         }
         self.snap.errors.clear();
         self.file_rows.take();
-        self.retry();
         true
     }
 

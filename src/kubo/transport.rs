@@ -1,7 +1,7 @@
 use super::client;
 use anyhow::{Result, anyhow, bail, ensure};
 use serde_json::Value;
-use std::{io::Read, time::Duration};
+use std::{io::Read, sync::Weak, time::Duration};
 use ureq::http::{HeaderName, HeaderValue};
 use url::Url;
 
@@ -54,6 +54,7 @@ pub fn endpoint(input: &str) -> Result<String> {
 pub struct Node {
     pub url: String,
     auth: Option<(HeaderName, HeaderValue)>,
+    session: Option<Weak<()>>,
     agent: ureq::Agent,
 }
 
@@ -70,8 +71,14 @@ impl Node {
         Self {
             url,
             auth: None,
+            session: None,
             agent: client(30),
         }
+    }
+
+    pub fn with_session(mut self, session: Weak<()>) -> Self {
+        self.session = Some(session);
+        self
     }
 
     pub fn connect(url: String, auth: Option<(String, String)>) -> Result<Self> {
@@ -116,6 +123,11 @@ impl Node {
         seconds: u64,
         upload: Option<(&str, &mut dyn Read)>,
     ) -> Result<ureq::Body> {
+        // Queues, viewers and older snapshots can outlive the saved connection.
+        // Never keep its session alive while a request is in flight.
+        if let Some(session) = &self.session {
+            ensure!(session.strong_count() > 0, "Kubo connection changed");
+        }
         let mut req = self
             .agent
             .post(format!("{}/api/v0/{op}", self.url))

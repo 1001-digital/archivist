@@ -5,10 +5,45 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Sha3_256};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, Weak},
+};
 
 const SERVICE: &str = "art.1001.archivist.kubo";
 const KEYCHAIN_ERROR: &str =
     "Cannot access the system keychain. Check that it is available and unlocked.";
+
+/// One session per enabled remote, shared across every snapshot. Nodes hold
+/// only weak references so the UI can revoke all clones at once.
+#[derive(Clone, Default)]
+pub struct Sessions(Arc<Mutex<HashMap<String, Arc<()>>>>);
+
+impl Sessions {
+    pub fn acquire(&self, id: &str, current: impl FnOnce() -> bool) -> Option<Weak<()>> {
+        let mut active = self.0.lock().unwrap();
+        current().then(|| Arc::downgrade(active.entry(id.into()).or_default()))
+    }
+
+    pub fn update(&self, previous: &[Connection], nodes: &[Connection], advance: impl FnOnce()) {
+        let mut active = self.0.lock().unwrap();
+        for old in previous {
+            if !nodes
+                .iter()
+                .any(|n| n.enabled && n.same_destination(old) && n.credential == old.credential)
+            {
+                active.remove(&old.id);
+            }
+        }
+        // Advance the worker revision before releasing the lock so a stale
+        // sync can never recreate a session that was just revoked.
+        advance();
+    }
+
+    pub fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

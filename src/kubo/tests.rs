@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    connections::Connection,
+    library::{Engine, Store},
+};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 
@@ -89,6 +93,99 @@ fn refuses_redirects_and_never_relays_proxy_diagnostics() -> Result<()> {
         assert!(error.to_string().contains(reason), "{error}");
         assert!(!format!("{node:?} {error:?}").contains("fixture-secret"));
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "uses two bundled offline Kubo daemons"]
+fn sync_rechecks_ownership_after_a_user_renames_a_pin() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let repo = home.path().join("remote");
+    let local = Daemon::start(&home.path().join("local"), true)?;
+    let remote = Daemon::start(&repo, true)?;
+    let db = Store::open(&home.path().join("library.sqlite"))?;
+    let mut lib = db.load()?;
+    lib.settings
+        .nodes
+        .push(Connection::legacy(remote.node.url.clone()));
+    let cid = crate::tests::local_add(&repo, "shared.txt", b"shared");
+    remote.node.pin(&cid, &lib.tag)?;
+    let mut worker = Engine {
+        db,
+        local: local.node.clone(),
+        snap: Default::default(),
+        revision: Default::default(),
+    };
+    let mut renamed = false;
+    worker.reconcile(&lib, 0, |snapshot| {
+        if !renamed {
+            assert_eq!(snapshot.pins[1][&cid], lib.tag);
+            remote.node.pin(&cid, "personal").unwrap();
+            renamed = true;
+        }
+    })?;
+    assert_eq!(remote.node.pins()?[&cid], "personal");
+    assert_eq!(worker.snap.pins[1][&cid], "personal");
+    Ok(())
+}
+
+#[test]
+#[ignore = "uses the bundled offline Kubo and a loopback pin-list server"]
+fn sync_keeps_local_imports_and_unknown_ownership_when_remote_only_lists_pins() -> Result<()> {
+    let repo = tempfile::tempdir()?;
+    let local = Daemon::start(repo.path(), true)?;
+    let cid = crate::tests::local_add(repo.path(), "shared.txt", b"already here");
+    let db = Store::open(Path::new(":memory:"))?;
+    let mut lib = db.load()?;
+    let socket = TcpListener::bind("127.0.0.1:0")?;
+    lib.settings.nodes.push(Connection::legacy(format!(
+        "http://{}",
+        socket.local_addr()?
+    )));
+    let work = crate::chain::Work {
+        paths: vec![cid.clone()],
+        fingerprint: cid.clone(),
+        ..Default::default()
+    };
+    lib.add(vec![work.clone()], None, Default::default());
+    db.save_pin(&lib, &local.node.stat(&cid)?)?;
+    let stale = "QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn";
+    let pins = serde_json::json!({"Keys": {
+        (cid.clone()): {"Name": "personal", "Type": "recursive"},
+        (stale): {"Name": lib.tag, "Type": "recursive"}
+    }});
+    let server = std::thread::spawn(move || {
+        // Only permit the initial pin listings and the scoped ownership check.
+        // Omit the stale pin from the latter to simulate an ambiguous response.
+        for (query, body) in [
+            ("type=recursive", pins.to_string()),
+            ("type=direct", "{}".into()),
+            (stale, "{}".into()),
+        ] {
+            let (mut stream, _) = socket.accept().unwrap();
+            let mut headers = BufReader::new(&stream).lines().map_while(Result::ok);
+            let request = headers.next().unwrap();
+            assert!(headers.any(|line| line.is_empty()));
+            assert!(
+                request.starts_with("POST /api/v0/pin/ls?") && request.contains(query),
+                "{request}"
+            );
+            write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}").unwrap();
+        }
+    });
+    let mut worker = Engine {
+        db,
+        local: local.node.clone(),
+        snap: Default::default(),
+        revision: Default::default(),
+    };
+    worker.reconcile(&lib, 0, |_| {})?;
+    assert!(worker.snap.ready(&work), "{:?}", worker.snap.errors);
+    assert_eq!(local.node.pins()?[&cid], lib.tag);
+    assert_eq!(worker.snap.pins[1][&cid], "personal");
+    assert_eq!(worker.snap.pins[1][stale], lib.tag);
+    assert!(worker.snap.nodes[1].starts_with("Sync pending"));
+    server.join().unwrap();
     Ok(())
 }
 

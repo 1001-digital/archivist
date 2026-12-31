@@ -12,6 +12,107 @@ fn sample() -> Connection {
 }
 
 #[test]
+fn rotation_revokes_queued_and_viewer_requests_across_snapshots() -> Result<()> {
+    use std::{io::Write, net::TcpListener};
+
+    let socket = TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}", socket.local_addr()?);
+    let server = std::thread::spawn(move || {
+        for expected in [Some("Bearer first"), Some("Bearer second"), None] {
+            let (mut stream, _) = socket.accept().unwrap();
+            let headers = BufReader::new(&stream)
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|line| !line.is_empty())
+                .collect::<Vec<_>>();
+            let auth = headers.iter().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("authorization")
+                    .then(|| value.trim())
+            });
+            assert_eq!(auth, expected);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{{\"ID\":\"fixture\"}}"
+            )
+            .unwrap();
+        }
+    });
+
+    let first = Connection {
+        url: url.clone(),
+        ..sample()
+    }
+    .prepare(&[], "first", false)?;
+    let mut snapshot = crate::library::Snapshot::default();
+    let connect = |sessions: &Sessions, node: &Connection, secret: &str| -> Result<Node> {
+        let session = sessions.acquire(&node.id, || true).unwrap();
+        Ok(node.connect_with(secret)?.with_session(session))
+    };
+    snapshot.targets = vec![
+        Some(Node::local(url)),
+        Some(connect(&snapshot.sessions, &first, "first")?),
+    ];
+    let queued = snapshot.targets[1].clone().unwrap();
+    let mut later = snapshot.clone();
+    later.targets[1] = Some(connect(&later.sessions, &first, "first")?);
+    let viewer = later.targets[1].clone().unwrap();
+    assert_eq!(queued.id()?, "fixture");
+
+    let previous = std::slice::from_ref(&first);
+    let second = first.clone().prepare(previous, "second", false)?;
+    later
+        .sessions
+        .update(previous, std::slice::from_ref(&second), || {});
+    assert!(snapshot.sessions.acquire(&first.id, || false).is_none());
+    let replacement = connect(&later.sessions, &second, "second")?;
+    assert_eq!(
+        queued.cat("file", 100).unwrap_err().to_string(),
+        "Kubo connection changed"
+    );
+    assert_eq!(
+        viewer.cat_range("file", 0, 100).err().unwrap().to_string(),
+        "Kubo connection changed"
+    );
+    assert_eq!(replacement.id()?, "fixture");
+    assert_eq!(snapshot.targets[0].as_ref().unwrap().id()?, "fixture");
+    server.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn node_edits_revoke_only_the_affected_sessions() -> Result<()> {
+    use crate::{
+        library::{Library, Store},
+        tests::library_ui,
+    };
+
+    let first = Connection::legacy("http://127.0.0.1:5001".into());
+    let second = Connection {
+        id: "another".into(),
+        url: "http://127.0.0.1:5002".into(),
+        ..first.clone()
+    };
+    let mut lib = Library::default();
+    lib.settings.nodes = vec![first.clone(), second.clone()];
+    let mut rt = library_ui(Store::open(std::path::Path::new(":memory:"))?, lib);
+    let sessions = rt.state.snap.sessions.clone();
+    let original = sessions.acquire(&first.id, || true).unwrap();
+    let other = sessions.acquire(&second.id, || true).unwrap();
+    rt.update(|s, _| s.toggle_node(&first.id));
+    rt.update(|s, _| s.toggle_node(&first.id));
+    let fresh = sessions.acquire(&first.id, || true).unwrap();
+    assert_eq!(original.strong_count(), 0);
+    assert_eq!(fresh.strong_count(), 1);
+    rt.update(|s, _| s.remove_node(&first.id));
+    assert_eq!(fresh.strong_count(), 0);
+    assert_eq!(other.strong_count(), 1);
+    rt.update(|s, _| s.stop());
+    assert_eq!(other.strong_count(), 0);
+    Ok(())
+}
+
+#[test]
 fn credential_is_bound_to_the_endpoint_and_never_serialized() -> Result<()> {
     let saved = sample().prepare(&[], "private-fixture", false)?;
     assert!(!serde_json::to_string(&saved)?.contains("private-fixture"));

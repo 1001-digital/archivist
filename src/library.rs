@@ -1,6 +1,6 @@
 use crate::{
     chain::Work,
-    connections::Connection as KuboConnection,
+    connections::{Connection as KuboConnection, Sessions},
     kubo::{File, Node},
 };
 use anyhow::Result;
@@ -274,6 +274,7 @@ pub struct Snapshot {
     pub nodes: Vec<String>,
     pub node_ids: Vec<String>,
     pub targets: Vec<Option<Node>>,
+    pub sessions: Sessions,
     pub pending: String,
 }
 fn pin_count(count: usize) -> String {
@@ -447,10 +448,11 @@ impl Engine {
         }
         s.check_node("", Ok(self.local.clone()));
         for connection in lib.settings.nodes.iter().filter(|n| n.enabled) {
-            if !current() {
+            let Some(session) = s.sessions.acquire(&connection.id, current) else {
                 return Ok(());
-            }
-            s.check_node(&connection.id, connection.connect());
+            };
+            let node = connection.connect().map(|n| n.with_session(session));
+            s.check_node(&connection.id, node);
         }
         s.bytes = self
             .local
@@ -529,6 +531,15 @@ impl Engine {
                     if e.paused || s.pins[i].contains_key(&f.cid) {
                         continue;
                     }
+                    // A local import can already have all the blocks, even when
+                    // the only listed holder is a remote that forbids exports.
+                    if i == 0
+                        && s.pins.iter().skip(1).any(|pins| pins.contains_key(&f.cid))
+                        && node.pin_mode(&f.cid, &lib.tag, true).is_ok()
+                    {
+                        s.pins[i].insert(f.cid.clone(), lib.tag.clone());
+                        continue;
+                    }
                     if let Some(Err(err)) = s.try_holders(&f.cid, |source| {
                         if !current() {
                             return Ok(());
@@ -573,8 +584,24 @@ impl Engine {
                 if !current() {
                     return Ok(());
                 }
-                // Remove only pins with this installation's random ownership tag.
+                // A long copy can outlive the snapshot's ownership label. Kubo
+                // lets other clients rename a pin by pinning the same CID again.
                 if !lib.tag.is_empty() && label == lib.tag && !wanted.contains(&cid) {
+                    let name = node.recursive_pin_name(&cid);
+                    if !current() {
+                        return Ok(());
+                    }
+                    match name {
+                        Ok(name) if name != lib.tag => {
+                            s.pins[i].insert(cid, name);
+                            continue;
+                        }
+                        Err(err) => {
+                            write_errors.insert(i, err);
+                            continue;
+                        }
+                        Ok(_) => {}
+                    }
                     match node.unpin(&cid) {
                         Ok(()) => {
                             s.pins[i].remove(&cid);

@@ -204,23 +204,40 @@ impl Node {
         }
         Ok(all)
     }
-    pub fn pin(&self, cid: &str, tag: &str) -> Result<()> {
-        let v = self.rpc(
-            "pin/add",
-            &[("arg", cid), ("recursive", "true"), ("name", tag)],
-            120,
+    pub fn recursive_pin_name(&self, cid: &str) -> Result<String> {
+        let response = self.rpc(
+            "pin/ls",
+            &[("arg", cid), ("type", "recursive"), ("names", "true")],
+            15,
         )?;
+        let pin = &response["Keys"][cid];
+        ensure!(pin["Type"] == "recursive", "Could not verify recursive pin");
+        Ok(pin["Name"]
+            .as_str()
+            .context("Could not verify pin name")?
+            .to_owned())
+    }
+    fn check_pin_change(v: Value, cid: &str) -> Result<()> {
         ensure!(
             v["Pins"]
                 .as_array()
                 .is_some_and(|p| p.iter().any(|k| k == cid)),
-            "Pin was not acknowledged"
+            "Pin change was not acknowledged"
         );
         Ok(())
     }
+    pub fn pin(&self, cid: &str, tag: &str) -> Result<()> {
+        self.pin_mode(cid, tag, false)
+    }
+    pub fn pin_mode(&self, cid: &str, tag: &str, offline: bool) -> Result<()> {
+        let mut args = vec![("arg", cid), ("recursive", "true"), ("name", tag)];
+        if offline {
+            args.push(("offline", "true"));
+        }
+        Self::check_pin_change(self.rpc("pin/add", &args, 120)?, cid)
+    }
     pub fn unpin(&self, cid: &str) -> Result<()> {
-        self.rpc("pin/rm", &[("arg", cid)], 20)?;
-        Ok(())
+        Self::check_pin_change(self.rpc("pin/rm", &[("arg", cid)], 20)?, cid)
     }
     pub fn cat(&self, cid: &str, max: u64) -> Result<Vec<u8>> {
         self.read("cat", &[("arg", cid)], max, 45)
