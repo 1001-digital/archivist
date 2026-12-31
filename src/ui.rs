@@ -348,6 +348,7 @@ fn field(
         .as_ref()
         .filter(|(k, _)| *k == key)
         .map(|(_, e)| e.as_str());
+    let node_destination = matches!(key, "node-url" | "node-username" | "node-header");
     let mut input = TextInput::new(model)
         .text_style(p.k.ty.ui)
         .width(None)
@@ -355,10 +356,13 @@ fn field(
         .placeholder(hint)
         .on_edit(edit)
         .disabled(s.node_editor.as_ref().is_some_and(|editor| editor.busy))
-        .on_change(|s: &mut State, _: &mut Tx| {
+        .on_change(move |s: &mut State, _: &mut Tx| {
             s.field_error = None;
             if let Some(editor) = &mut s.node_editor {
                 editor.result = None;
+                if node_destination && !editor.secret.text.is_empty() {
+                    editor.secret = TextEdit::new("").secure();
+                }
             }
         })
         .invalid(error.is_some())

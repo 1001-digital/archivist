@@ -5,6 +5,42 @@ use crate::{
 };
 
 #[test]
+fn entering_a_node_address_does_not_start_sharing() {
+    let mut rt = app();
+    rt.set_viewport((720., 580.), 1.);
+    rt.frame(0.);
+    rt.click("settings");
+    rt.click("node-add");
+    key(&mut rt, Key::Text("Studio".into()));
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Text("https://ipfs.example.org".into()));
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.lib.settings.nodes.is_empty());
+    let editor = rt.state.node_editor.as_ref().unwrap();
+    assert_eq!(editor.url.text, "https://ipfs.example.org");
+    assert!(!editor.busy);
+    assert_eq!(focused(&rt).as_deref(), Some("node-test"));
+    let tree = rt.accessibility_json();
+    assert!(
+        find(&tree, "node-sharing").unwrap()["name"]
+            .as_str()
+            .unwrap()
+            .contains("including your files and folders")
+    );
+    rt.click("node-auth-bearer");
+    rt.frame(1.);
+    let [_, y, _, h] = rt.presented("node-token-field").unwrap().0;
+    let [_, top, _, height] = rt.presented("node-editor").unwrap().0;
+    assert!(y >= top - 1. && y + h <= top + height + 1.);
+    rt.update(|_, tx| tx.focus_in_and_reveal("node-token", "input", false));
+    rt.frame(0.);
+    key(&mut rt, Key::Enter);
+    assert_eq!(focused(&rt).as_deref(), Some("node-test"));
+    assert!(rt.state.node_editor.as_ref().unwrap().result.is_none());
+    assert!(rt.state.lib.settings.nodes.is_empty());
+}
+
+#[test]
 fn manage_nodes_independently_of_unsaved_ethereum_settings() {
     let mut rt = app();
     rt.click("settings");
@@ -94,6 +130,14 @@ fn editor_masks_secrets_and_discards_outdated_tests() {
     let json = rune::rune_json::to_string(&rt.accessibility_json()).unwrap();
     assert!(!json.contains("private-bearer-token"));
 
+    rt.update(|_, tx| tx.focus_in_and_reveal("node-url", "input", false));
+    rt.frame(0.);
+    key(&mut rt, Key::Text("https://different.example.org".into()));
+    let secret = &rt.state.node_editor.as_ref().unwrap().secret;
+    assert!(secret.text.is_empty() && secret.is_secure());
+    rt.update(|s, _| {
+        s.node_editor.as_mut().unwrap().secret = TextEdit::new("other token").secure()
+    });
     rt.click("node-auth-basic");
     assert!(
         rt.state
@@ -189,7 +233,7 @@ fn node_statuses_follow_ids_and_fit_small_windows_with_scaled_text() {
         "{:?}",
         rt.overflow_warnings()
     );
-    for id in ["node-test", "confirm", "cancel"] {
+    for id in ["node-sharing", "node-test", "confirm", "cancel"] {
         let [x, y, w, h] = rt.presented(id).unwrap().0;
         assert!(x >= 0. && y >= 0. && x + w <= 721. && y + h <= 581., "{id}");
     }

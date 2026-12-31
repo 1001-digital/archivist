@@ -109,13 +109,14 @@ pub(super) fn list(s: &State, p: Style) -> El {
         list = list.child(target(s, p, node));
     }
     list.child(caption(
-        "Enabled nodes sync pins managed by Archivist. Other pins stay untouched.",
+        "Enabled nodes receive all current and future Archivist pins, including your files and folders.",
         p,
     ))
 }
 
-fn save(s: &mut State, _: &mut Tx) {
-    s.apply_node(false);
+// Enter in a text field must never authorize copying the library to a server.
+fn focus_test(_: &mut State, tx: &mut Tx) {
+    tx.focus_and_reveal("node-test", true);
 }
 
 fn auth(s: &State, p: Style, editor: &Editor) -> El {
@@ -131,9 +132,17 @@ fn auth(s: &State, p: Style, editor: &Editor) -> El {
     .segment_key(3, "node-auth-key")
     .segment_size(100., p.k.text_size(20.) + 12.)
     .width(None)
-    .on_pick(|s: &mut State, i, _| {
-        if let Some(editor) = &mut s.node_editor {
+    .on_pick(|s: &mut State, i, tx| {
+        if let Some(editor) = &mut s.node_editor
+            && !editor.busy
+        {
             editor.select_auth(MODES[i]);
+            match editor.auth {
+                Auth::Bearer => tx.scroll_into_view("node-token-field"),
+                Auth::Basic => tx.scroll_into_view("node-password-field"),
+                Auth::ApiKey => tx.scroll_into_view("node-key-field"),
+                Auth::None => {}
+            }
         }
     });
     if editor.busy {
@@ -157,7 +166,7 @@ fn auth(s: &State, p: Style, editor: &Editor) -> El {
                     "node-username",
                     "Kubo username",
                     |s| &mut s.node_editor.as_mut().unwrap().username,
-                    save,
+                    |_, tx| tx.focus_in_and_reveal("node-password", "input", false),
                 )
                 .key("node-username-field"),
             );
@@ -172,7 +181,7 @@ fn auth(s: &State, p: Style, editor: &Editor) -> El {
                     "node-header",
                     "X-API-Key",
                     |s| &mut s.node_editor.as_mut().unwrap().header,
-                    save,
+                    |_, tx| tx.focus_in_and_reveal("node-key", "input", false),
                 )
                 .key("node-header-field"),
             );
@@ -198,7 +207,7 @@ fn auth(s: &State, p: Style, editor: &Editor) -> El {
                 hint
             },
             |s| &mut s.node_editor.as_mut().unwrap().secret,
-            save,
+            focus_test,
         )
         .key(format!("{key}-field")),
     )
@@ -265,7 +274,7 @@ pub(super) fn dialog(s: &State, p: Style, editor: &Editor) -> (&'static str, El)
             "node-name",
             "Studio archive",
             |s| &mut s.node_editor.as_mut().unwrap().name,
-            save,
+            |_, tx| tx.focus_in_and_reveal("node-url", "input", false),
         ))
         .child(
             col()
@@ -278,23 +287,14 @@ pub(super) fn dialog(s: &State, p: Style, editor: &Editor) -> (&'static str, El)
                     "node-url",
                     "https://ipfs.example.org",
                     |s| &mut s.node_editor.as_mut().unwrap().url,
-                    save,
+                    focus_test,
                 ))
                 .child(caption(
                     "Remote nodes use HTTPS. For local Kubo, try http://127.0.0.1:5001.",
                     p,
                 )),
         )
-        .child(auth(s, p, editor))
-        .child(rule(p))
-        .child(caption(
-            if editor.original.enabled {
-                "This node will receive your Archivist pins, including files and folders."
-            } else {
-                "Sync is off. Enable this node in Settings to start syncing your Archivist pins."
-            },
-            p,
-        ));
+        .child(auth(s, p, editor));
     if !new {
         body = body.child(
             row().child(
@@ -318,6 +318,11 @@ pub(super) fn dialog(s: &State, p: Style, editor: &Editor) -> (&'static str, El)
             ),
         );
     }
+    let disclosure = if editor.original.enabled {
+        "Saving shares all current and future Archivist pins with this node, including your files and folders."
+    } else {
+        "Sync is off. Enabling this node shares all Archivist pins, including your files and folders."
+    };
     let controls = row()
         .w_full()
         .gap(12.)
@@ -332,7 +337,11 @@ pub(super) fn dialog(s: &State, p: Style, editor: &Editor) -> (&'static str, El)
         .child(
             action(p, "cancel", "Cancel", B::Ghost, Size::Regular, dismiss).disabled(editor.busy),
         )
-        .child(primary(p, "confirm", "Save node", save).disabled(editor.busy));
+        .child(
+            primary(p, "confirm", "Save node", |s, _| s.apply_node(false))
+                .description(disclosure)
+                .disabled(editor.busy),
+        );
     let mut content = stack().h(590.).child(body);
     if editor.busy || editor.result.is_some() {
         content = content.child(notice(editor, p));
@@ -343,6 +352,9 @@ pub(super) fn dialog(s: &State, p: Style, editor: &Editor) -> (&'static str, El)
         } else {
             "Edit IPFS node"
         },
-        content.child(rule(p)).child(controls),
+        content
+            .child(rule(p))
+            .child(caption(disclosure, p).key("node-sharing"))
+            .child(controls),
     )
 }

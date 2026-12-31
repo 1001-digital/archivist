@@ -8,7 +8,7 @@ Archivist always runs a bundled node. Add another node to keep a second copy on 
 2. Enter the Kubo URL. For a local node, try `http://127.0.0.1:5001`. For a hosted node, use its HTTPS address, such as `https://ipfs.example.org/private/api/v0`. The final `/api/v0` is optional. Leave credentials out of the URL.
 3. Choose the authentication method your server expects. Use a dedicated credential with limited permissions.
 4. Choose **Test connection** to check node identity and list pins without making changes. A successful test does not verify write permission.
-5. Choose **Save node**. An enabled node starts syncing all pins managed by this Archivist profile, including personal files and folders. Only add nodes you trust with this data. The server can see the content and the CIDs you request.
+5. Choose **Save node** to start syncing. An enabled node receives all current and future pins managed by this Archivist profile, including personal files and folders. Only add nodes you trust with this data. The server can see the content and the CIDs you request.
 
 ![A sample authenticated node in Archivist Settings](images/edit-node.png)
 
