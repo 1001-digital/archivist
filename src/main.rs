@@ -548,13 +548,19 @@ fn main() -> anyhow::Result<()> {
         );
         smoke::exercise(h.clone());
     }
-    let tray = if headless { None } else { tray(h.clone()) };
-    let app = if tray.is_some() {
+    // Decide the tray behaviour before launch, but only build the icon here.
+    // Creating the NSStatusItem itself has to wait until AppKit has finished
+    // launching: on macOS 15 a status item created earlier aborts in
+    // CGSConnectionByID. Rune runs the init closure below from `resumed`,
+    // which a bundled app dispatches in applicationDidFinishLaunching.
+    let tray_wanted = !headless && tray_icon().is_ok();
+    let app = if tray_wanted {
         app.keep_running().windowless_at_login()
     } else {
         app
     };
     app.init(move || {
+        let tray = if headless { None } else { tray(h.clone()) };
         let mut state = State::new(db, lib, root, h, headless);
         if !headless {
             state.start(daemon);
