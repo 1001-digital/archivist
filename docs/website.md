@@ -11,7 +11,7 @@ node --test scripts/site/*.test.mjs
 wrangler dev --local
 ```
 
-Check the hero, features, installer links, FAQ and footer at 390px and 1440px. The page uses the supplied Newsreader, Inter and IBM Plex Mono styles. Font licenses ship under `web/fonts/`. The Figma artwork filenames are content hashes and can be cached indefinitely. Use a new filename if an image changes.
+Check the hero, features, installer links, release notes, FAQ and footer at 390px and 1440px. The page uses the supplied Newsreader, Inter and IBM Plex Mono styles. Font licenses ship under `web/fonts/`. The Figma artwork filenames are content hashes and can be cached indefinitely. Use a new filename if an image changes.
 
 ```sh
 wrangler whoami
@@ -48,6 +48,7 @@ Inspect both images and check the title, description and image alt text in `web/
 The [release workflow](release.md) publishes the four installers, four update packages and signed metadata together as an immutable GitHub Release. The [Worker](../scripts/site/worker.mjs) routes `/archivist` and `/archivist/*` before static assets. Keep those routes and the public `ARCHIVIST_UPDATE_PUBLIC_KEY` variable in [wrangler.jsonc](../wrangler.jsonc). Normal releases need no bucket, GitHub token in the Worker or site redeployment.
 
 - `/archivist/` takes visitors to `/#install`. Before the first release, the stable feed returns 404 and the four download links remain disabled.
+- `/archivist/changelog.json` lists up to ten recent stable releases from the public GitHub Releases API. The Worker requests five minutes of edge caching. The [changelog](../web/changelog.js) renders the notes as plain text with UTC publication dates and links to the full history on GitHub. This endpoint is independent of download verification and disabled for R2 origins.
 - `/archivist/stable/latest.json` reads [GitHub’s latest asset](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases) and checks the feed identity. The [GitHub adapter](../scripts/site/github.mjs) verifies `SHA256SUMS.sig` with the configured Ed25519 public key and matches the exact feed bytes against the signed `latest.json` digest. It serves the verified feed with `Cache-Control: no-store`.
 - `/archivist/releases/VERSION/FILENAME` maps only the allowed release filenames to GitHub tag `vVERSION`. The Worker follows redirects internally, restricts destinations to the project’s release paths and GitHub asset hosts, and streams packages with single-range support. These files are immutable. Installed apps verify their own Rune targets. For manual downloads use [the signed checksum list](verify.md).
 

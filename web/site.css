@@ -124,7 +124,7 @@ h1 span { letter-spacing: .01em }
 }
 .app-icon > * { grid-area: 1 / 1 }
 .app-icon .portal { width: 72.92% }
-#release-status, .builds p:not(:first-of-type), #faq dd {
+#release-status, .builds p:not(:first-of-type), #changelog p, #faq dd {
   font-size: 17px;
   line-height: 26px;
   letter-spacing: -.32px;
@@ -190,14 +190,56 @@ h1 span { letter-spacing: .01em }
   font: 13px/18px "IBM Plex Mono", monospace;
   user-select: all;
 }
-#verify[href] {
-  display: block;
-  width: fit-content;
+.download-links {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px 24px;
   margin: 26px auto -48px;
+}
+.download-links a, #releases a {
   text-decoration: underline;
   text-underline-offset: 4px;
 }
-#faq {
+#releases {
+  border-bottom: 1px solid #d6d5df;
+}
+.history { min-width: 0 }
+#changelog details { border-bottom: 1px solid #d6d5df }
+#changelog summary {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-block: 22px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 19px;
+  font-weight: 500;
+}
+#changelog summary::-webkit-details-marker { display: none }
+#changelog summary:hover { color: var(--purple) }
+#changelog time {
+  margin-left: auto;
+  color: var(--quiet);
+  font: 14px/22px "IBM Plex Mono", monospace;
+}
+#changelog summary::after {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border: solid var(--purple);
+  border-width: 0 1.5px 1.5px 0;
+  margin: 0 4px 5px;
+  transform: rotate(45deg);
+}
+#changelog details[open] summary::after {
+  margin-block: 5px 0;
+  transform: rotate(225deg);
+}
+#changelog p { white-space: pre-line; overflow-wrap: anywhere }
+#releases a { display: inline-block; margin-top: 20px; color: var(--purple) }
+#changelog details a { margin-bottom: 26px; font-size: 15px }
+#releases, #faq {
   width: min(1200px, 100% - 48px);
   margin: auto;
   padding-block: 92px 80px;
@@ -205,9 +247,9 @@ h1 span { letter-spacing: .01em }
   justify-content: space-between;
   gap: 8%;
 }
-#faq h2 { padding-top: 22px }
+#releases h2, #faq h2 { padding-top: 22px }
 #faq em { display: block }
-#faq dl { width: min(61%, 668px) }
+.history, #faq dl { width: min(61%, 668px) }
 #faq dl div { padding-block: 26px }
 #faq dl div + div { border-top: 1px solid var(--purple) }
 #faq dt { font-size: 19px; line-height: 28px; font-weight: 500; letter-spacing: -.35px }
@@ -230,7 +272,8 @@ footer p { color: #c0c1d3 }
   .brand { font-size: 28.22px; line-height: 33.2px; letter-spacing: -1.328px; gap: 6.64px }
   .brand .portal { width: 31.54px }
   .brand span { padding-top: 4.98px }
-  nav a:not(:last-child), .actions .cta:not([download]) + .all, h1 span, .intro br { display: none }
+  nav { gap: 16px }
+  nav a:not(:last-child):not([href="#releases"]), .actions .cta:not([download]) + .all, h1 span, .intro br { display: none }
   .intro { padding-top: 42px }
   h1 { font-size: min(14.36vw, 56px); letter-spacing: -.04018em; line-height: 1.07143 }
   h1 em { display: block }
@@ -243,14 +286,15 @@ footer p { color: #c0c1d3 }
   #release-status { font-size: 15px; line-height: 25px; letter-spacing: -.2px }
   .builds { grid-template-columns: minmax(0, 1fr); gap: 30px; margin-top: 34px }
   #recommended { font-size: 12px; padding-inline: 8px; margin-right: 10px }
-  #verify[href] { margin-bottom: -12px }
-  #faq { display: block; padding-block: 54px 38px }
-  #faq h2 { padding-top: 0; margin-bottom: 8px; font-size: min(11.03vw, 43px); letter-spacing: -.03953em }
+  .download-links { margin-bottom: -12px }
+  #changelog summary { font-size: 17px; gap: 12px; padding-block: 18px }
+  #releases, #faq { display: block; padding-block: 54px 38px }
+  #releases h2, #faq h2 { padding-top: 0; margin-bottom: 8px; font-size: min(11.03vw, 43px); letter-spacing: -.03953em }
   #faq em { display: inline }
-  #faq dl { width: 100% }
+  .history, #faq dl { width: 100% }
   #faq dl div { padding-block: 20px }
   #faq dt { font-size: 16px; line-height: 24px; letter-spacing: -.23px }
-  #faq dd, .builds p:not(:first-of-type) { font-size: 16px; line-height: 25px; letter-spacing: -.2px }
+  #changelog p, #faq dd, .builds p:not(:first-of-type) { font-size: 16px; line-height: 25px; letter-spacing: -.2px }
   footer { padding-block: 60px; gap: 18px }
   footer .portal { width: 74px }
   footer h2 { font-size: min(10vw, 39px); letter-spacing: -.04359em }

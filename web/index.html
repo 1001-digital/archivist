@@ -33,6 +33,7 @@
   <link rel="stylesheet" href="features.css">
   <link rel="stylesheet" href="stats.css">
   <script src="downloads.js" defer></script>
+  <script src="changelog.js" defer></script>
   <script src="stats.js" defer></script>
 </head>
 <body>
@@ -52,6 +53,7 @@
         </a>
         <nav aria-label="Main">
           <a href="#features">Features</a>
+          <a href="#releases">Releases</a>
           <a href="#faq">FAQ</a>
           <a href="#install">Install</a>
         </nav>
@@ -378,7 +380,18 @@
           <code>./install-for-me.sh</code>
         </article>
       </div>
-      <a id="verify" hidden>Verify your download</a>
+      <div class="download-links">
+        <a id="verify" hidden>Verify your download</a>
+        <a href="#releases">View changelog</a>
+      </div>
+    </section>
+
+    <section id="releases" aria-labelledby="releases-title">
+      <h2 id="releases-title">Release <em>notes</em></h2>
+      <div class="history">
+        <div id="changelog"></div>
+        <a href="https://github.com/1001-digital/archivist/releases">All releases on GitHub ↗</a>
+      </div>
     </section>
 
     <section id="faq" aria-labelledby="faq-title">

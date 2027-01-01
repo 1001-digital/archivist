@@ -147,3 +147,33 @@ test("out of bounds R2 byte ranges return 416 with the full size", async () => {
   assert.equal(response.headers.get("Content-Range"), "bytes */4");
   assert.equal(response.body, null);
 });
+
+test("the changelog lists published stable versions newest first without exposing asset metadata", async t => {
+  const first = {
+    tag_name: "v1.0.0", published_at: "2026-01-01T12:00:00Z",
+    body: "Archivist 1.0.0\r\n\r\nFirst release.", assets: [{ name: "installer" }],
+  };
+  t.mock.method(globalThis, "fetch", async () => Response.json([
+    first,
+    { ...first, draft: true },
+    { ...first, prerelease: true },
+    { ...first, tag_name: "nightly" },
+    { ...first, tag_name: "v1.0.1", published_at: "2026-01-02T12:00:00Z", body: "A fix." },
+  ]));
+  const path = "/archivist/changelog.json";
+  const response = await fetchPath(path);
+  assert.deepEqual(await response.json(), [
+    { tag: "v1.0.1", published: "2026-01-02T12:00:00Z", notes: "A fix." },
+    { tag: "v1.0.0", published: first.published_at, notes: "First release." },
+  ]);
+  assert.equal((await fetchPath(path, undefined, { method: "HEAD" })).body, null);
+  assert.equal((await fetchPath(path, undefined, { method: "POST" })).status, 405);
+  assert.equal((await fetchPath(path, {})).status, 404);
+});
+
+test("changelog failures are not cached", async t => {
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 429 }));
+  const response = await fetchPath("/archivist/changelog.json");
+  assert.equal(response.status, 502);
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+});

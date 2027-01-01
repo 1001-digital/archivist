@@ -1,4 +1,4 @@
-import { githubDownload } from "./github.mjs";
+import { githubDownload, githubChangelog } from "./github.mjs";
 import { evmRequest } from "./evm.mjs";
 
 // Mirror PUBLIC_FILES and stable() in scripts/release/release.py. The release
@@ -89,6 +89,7 @@ export default {
     if (path === "/archivist" || (path === "/archivist/" && !env.RELEASES)) {
       return Response.redirect(new URL(env.RELEASES ? "/archivist/" : "/#install", url), 302);
     }
+    if (path === "/archivist/changelog.json" && !env.RELEASES) return githubChangelog(request.method);
     const key = path === "/archivist/" ? index : path.slice(1);
     if (!isPublicObject(key)) return missing();
     if (env.RELEASES) return download(request, env.RELEASES, key);

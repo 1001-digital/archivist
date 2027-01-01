@@ -106,3 +106,29 @@ export async function githubDownload(request, key, publicKey, archive) {
     return error(502);
   }
 }
+
+// Display only. The signed stable feed remains the source for installer links.
+export async function githubChangelog(method) {
+  try {
+    const response = await fetch("https://api.github.com/repos/1001-digital/archivist/releases", {
+      headers: { "User-Agent": "Archivist-releases", Accept: "application/vnd.github+json" },
+      cf: { cacheEverything: true, cacheTtlByStatus: { "200": 300, "400-599": -1 } },
+    });
+    if (!response.ok) return error(502);
+    const releases = (await response.json())
+      .filter(r => !r.draft && !r.prerelease && /^v\d+\.\d+\.\d+$/.test(r.tag_name)
+        && Number.isFinite(Date.parse(r.published_at)))
+      .sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at))
+      .slice(0, 10)
+      .map(({ tag_name, published_at, body }) => ({
+        tag: tag_name,
+        published: published_at,
+        notes: (body ?? "").replace(/^Archivist \d+\.\d+\.\d+\s*(?:\n|$)/, "").trim(),
+      }));
+    return new Response(method === "HEAD" ? null : JSON.stringify(releases), {
+      headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=60" },
+    });
+  } catch {
+    return error(502);
+  }
+}
