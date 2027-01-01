@@ -125,6 +125,9 @@ impl Transport for Source {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .max_redirects(0)
             .http_status_as_error(false)
+            // ureq tries addresses in order. Don't spend the download budget
+            // waiting for an unreachable IPv6 route before trying IPv4.
+            .timeout_connect(Some(Duration::from_secs(5)))
             .timeout_global(Some(req.timeout.unwrap_or(Duration::from_secs(300))))
             .build()
             .into();

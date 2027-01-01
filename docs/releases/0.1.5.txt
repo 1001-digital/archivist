@@ -1,0 +1,3 @@
+Archivist 0.1.5
+
+Update checks and downloads start faster on networks where IPv6 connections stall. Archivist switches to IPv4 sooner when it’s available.
