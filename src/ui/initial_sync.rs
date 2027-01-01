@@ -169,7 +169,11 @@ pub(super) fn screen(s: &State, p: Style, cx: &mut Cx<State>, sync: &InitialSync
                     .child(hero),
             ),
         )
-        .child(el().h(if compact { 16. } else { chrome + 24. }))
+        .child(
+            rpc_settings(s, p)
+                .pt(if compact { 0. } else { chrome - 40. })
+                .pb(if compact { 12. } else { 24. }),
+        )
 }
 
 pub(super) fn status(p: Style, sync: &InitialSync, width: f32) -> El {

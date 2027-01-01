@@ -25,13 +25,18 @@ fn key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.updates.status == updates::Status::Restarting {
         return true;
     }
-    if s.initial_sync_visible() {
+    if s.initial_sync_visible() && s.panel == Panel::None {
         match e.key {
+            Key::Enter if tx.focus_within("rpc-settings") => return false,
             Key::Escape | Key::Enter => {
                 s.skip_initial_sync();
                 return true;
             }
-            Key::Command('k' | 'f' | ',') => s.skip_initial_sync(),
+            Key::Command(',') => {
+                s.show_rpc_settings(tx);
+                return true;
+            }
+            Key::Command('k' | 'f') => s.skip_initial_sync(),
             Key::Command('q' | 'w') => {}
             _ => return false,
         }
@@ -39,6 +44,7 @@ fn key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     match e.key {
         Key::Command('q') => tx.quit(),
         Key::Command('w') => tx.close_window(),
+        Key::Command('k' | 'f' | 'n' | ',') if s.focus_rpc => {}
         Key::Command('k' | 'f') => s.show(Panel::Search, tx),
         Key::Command('n') => s.show(Panel::Account, tx),
         Key::Left | Key::Right

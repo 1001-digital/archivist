@@ -1,5 +1,7 @@
 Archivist 0.1.4
 
+Choose RPC settings on the welcome screen to use your own Ethereum endpoint before the first lookup. Changes during a sync apply to the next lookup.
+
 Watch your library take shape on your first sync. Archivist shows artwork from your account as thumbnails arrive. Choose Skip to library to browse while syncing continues. Show progress brings the preview back. Stop cancels the scan.
 
 Keep another copy of your archive on a local or remote Kubo node. Open Settings → IPFS nodes → Add node. Remote connections use HTTPS and support Bearer tokens, Basic authentication and API key headers such as X-Admin-Key. Archivist stores credentials in macOS Keychain or Linux Secret Service.

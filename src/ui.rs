@@ -207,6 +207,21 @@ fn press(
         .press_on_return()
 }
 
+fn rpc_settings(s: &State, p: Style) -> El {
+    let hint = "Configure your Ethereum RPC endpoint and discovery key";
+    row().w_full().center().child(
+        press(p, "rpc-settings", "RPC settings", State::show_rpc_settings)
+            .help(hint)
+            .description(hint)
+            .min_w(132.)
+            .min_h(40.)
+            .px(10.)
+            .center()
+            .child(icon(s, "settings", 16., p.muted))
+            .child(p.label("RPC settings", 14., 500., p.muted)),
+    )
+}
+
 fn navigation(
     s: &State,
     p: Style,
@@ -1287,13 +1302,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.updates.status == crate::updates::Status::Restarting {
         return updates::restarting(p);
     }
-    if let Some(sync) = s.initial_sync.as_ref().filter(|_| s.initial_sync_visible()) {
-        return initial_sync::screen(s, p, cx, sync);
-    }
     let (w, h) = cx.window_size();
     let insets = cx.chrome_insets();
     let h = h - insets.top;
     let mut layer = Vec::new();
+    if let Some(sync) = s.initial_sync.as_ref().filter(|_| s.initial_sync_visible()) {
+        if s.panel != Panel::None {
+            dialogs::panel(s, p, w, h, insets, &mut layer);
+        }
+        return initial_sync::screen(s, p, cx, sync).children(layer);
+    }
     let (screen, (body, summary)) = match s.tab {
         Tab::Collections => {
             let screen = if collections::is_welcome(s) {

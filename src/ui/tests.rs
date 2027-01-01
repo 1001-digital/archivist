@@ -5,6 +5,7 @@ use rune::rune_json::Value;
 
 mod initial_sync;
 mod nodes;
+mod rpc_settings;
 mod updates;
 
 fn app() -> Runtime<State> {

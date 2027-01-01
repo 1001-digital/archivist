@@ -169,22 +169,35 @@ fn settings(s: &State, p: Style) -> El {
             .child(gap())
             .child(quit)
     };
+    let active_lookup = s.initial_sync.is_some() && s.importing;
+    let heading = p.label("Ethereum connections", 16., 600., p.fg);
+    let rpc = field(
+        s,
+        p,
+        &s.rpc,
+        "rpc",
+        "EVM.NOW by default",
+        |s| &mut s.rpc,
+        save_connections,
+    );
+    // At large text sizes the introduction alone can fill the viewport.
+    let (heading, rpc) = if large {
+        (heading, rpc.key("ethereum-connections"))
+    } else {
+        (heading.key("ethereum-connections"), rpc)
+    };
     body = body
         .child(rule(p))
-        .child(p.label("Ethereum connections", 16., 600., p.fg))
+        .child(heading)
         .child(caption(
-            "By default, Archivist relays RPC calls and collection lookups to EVM.NOW. PublicNode is the backup for RPC.",
+            if active_lookup {
+                "Changes apply to your next lookup. This sync will keep using its current connection."
+            } else {
+                "By default, Archivist relays RPC calls and collection lookups to EVM.NOW. PublicNode is the backup for RPC."
+            },
             p,
         ))
-        .child(field(
-            s,
-            p,
-            &s.rpc,
-            "rpc",
-            "EVM.NOW by default",
-            |s| &mut s.rpc,
-            save_connections,
-        ))
+        .child(rpc)
         .child(caption(
             "Paste a custom URL or an EVM.NOW RPC key. Archivist saves the full URL locally, including credentials.",
             p,
@@ -212,7 +225,10 @@ fn settings(s: &State, p: Style) -> El {
             .child(gap())
             .child(primary(p, "confirm", "Done", save_connections))
     };
-    stack().h(590.).child(body).child(rule(p)).child(controls)
+    // The shortcut opens the same scrollable preferences at the Ethereum fields.
+    // Keep room for the rest of Settings at larger text sizes.
+    let height = if s.focus_rpc && !large { 395. } else { 590. };
+    stack().h(height).child(body).child(rule(p)).child(controls)
 }
 
 fn ethereum_edited(s: &State) -> bool {

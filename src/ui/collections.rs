@@ -63,19 +63,20 @@ fn welcome(s: &State, p: Style) -> El {
         .grow(1.)
         .min_h(0.)
         .w_full()
-        .center()
         .child(
-            col()
-                .shrink()
-                .min_h(0.)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .py(6.)
-                .px(3.)
-                .child(hero),
+            col().w_full().grow(1.).min_h(0.).center().child(
+                col()
+                    .shrink()
+                    .min_h(0.)
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .py(6.)
+                    .px(3.)
+                    .child(hero),
+            ),
         )
-        .child(el().h(if large { 0. } else { 44. }))
+        .child(rpc_settings(s, p).pb(12.))
 }
 
 pub(super) fn accounts(s: &State, p: Style) -> El {

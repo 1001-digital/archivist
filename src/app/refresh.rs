@@ -188,6 +188,11 @@ impl State {
         self.progress.clear();
         self.refresh_pending_player();
         let notice = result.unwrap_or_else(|e| format!("{e:#}"));
+        if self.initial_sync.is_some() && self.panel == Panel::Settings && !notice.is_empty() {
+            self.sync_notice = notice;
+            self.clear_initial_sync();
+            return;
+        }
         if self.notice.is_empty() || self.initial_sync.is_some() && !notice.is_empty() {
             self.notice = notice;
         }
@@ -625,6 +630,45 @@ mod tests {
             assert!(s.initial_sync.is_none() && s.sync_previews.is_empty());
             assert!(s.notice.contains("no media") && !stop.load(Ordering::Acquire));
         });
+    }
+
+    #[test]
+    fn rpc_settings_preserve_an_active_import_and_its_failure_notice() {
+        for save in [false, true] {
+            let mut rt = empty_profile();
+            rt.update(|s, tx| {
+                s.headless = false;
+                s.lib.settings.rpc.clear();
+                s.key_value = "previous".into();
+                s.input = TextEdit::new("test.eth");
+                let stop = s.begin_account("test.eth", false);
+                s.show_rpc_settings(tx);
+                s.rpc = TextEdit::new("http://localhost:8545").secure();
+                s.api = TextEdit::new("draft").secure();
+                crate::key(s, &rune::KeyEvent::from(rune::Key::Command(',')), tx);
+                assert!(s.focus_rpc && s.api.text == "draft");
+
+                s.db.0.execute_batch("PRAGMA query_only=ON").unwrap();
+                s.settings();
+                assert_eq!(s.panel, Panel::Settings);
+                assert!(!s.notice.is_empty() && s.lib.settings.rpc.is_empty());
+                assert_eq!(s.key_value, "previous");
+                assert!(s.initial_sync_visible() && !stop.load(Ordering::Acquire));
+
+                s.finish_account(Err(anyhow::anyhow!("Lookup failed")));
+                assert!(s.initial_sync.is_none() && s.panel == Panel::Settings);
+                s.db.0.execute_batch("PRAGMA query_only=OFF").unwrap();
+                if save {
+                    s.settings();
+                } else {
+                    s.back();
+                }
+                assert!(!s.focus_rpc && s.panel == Panel::None);
+                assert_eq!(s.input.text, "test.eth");
+                assert_eq!(s.notice, "Lookup failed");
+                assert_eq!(s.key_value, if save { "draft" } else { "previous" });
+            });
+        }
     }
 
     #[test]

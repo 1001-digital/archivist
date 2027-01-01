@@ -140,6 +140,9 @@ pub struct State {
     pub query: TextEdit,
     pub search_draft: TextEdit,
     pub rpc: TextEdit,
+    pub focus_rpc: bool,
+    // Keep an account lookup result separate from Settings validation errors.
+    sync_notice: String,
     pub node_editor: Option<nodes::Editor>,
     pub api: TextEdit,
     pub notice: String,
@@ -227,6 +230,8 @@ impl State {
             query: TextEdit::new(""),
             search_draft: TextEdit::new(""),
             rpc: TextEdit::new(&lib.settings.rpc).secure(),
+            focus_rpc: false,
+            sync_notice: String::new(),
             node_editor: None,
             api: TextEdit::new(&key_value).secure(),
             lib,
@@ -400,6 +405,9 @@ impl State {
                 self.lib = saved
             }
             if self.initial_sync.is_some() {
+                if self.panel == Panel::Settings {
+                    self.sync_notice = std::mem::take(&mut self.notice);
+                }
                 self.cancel_scan();
             }
             return false;
@@ -521,8 +529,24 @@ impl State {
             self.decode();
         }
     }
+    pub fn show_rpc_settings(&mut self, tx: &mut Tx) {
+        if self.panel != Panel::None {
+            return;
+        }
+        let notice = std::mem::take(&mut self.notice);
+        self.show(Panel::Settings, tx);
+        if self.panel == Panel::Settings {
+            self.focus_rpc = true;
+            self.sync_notice = notice;
+            tx.scroll_key_to("ethereum-connections", 3.);
+            tx.focus_in_and_reveal("rpc", "input", false);
+        } else {
+            self.notice = notice;
+        }
+    }
+
     pub fn show(&mut self, p: Panel, tx: &mut Tx) {
-        if self.node_editor.is_some() {
+        if self.node_editor.is_some() || p == Panel::Settings && self.panel == p {
             return;
         }
         if self.local_pin.is_some() && self.scan.is_some() {
@@ -544,6 +568,8 @@ impl State {
         self.drop_hover = false;
         self.new_pin_request();
         self.local_pin = None;
+        self.focus_rpc = false;
+        self.sync_notice.clear();
         self.panel = p;
         self.notice.clear();
         match p {
@@ -599,6 +625,7 @@ impl State {
             self.filter.clear();
         }
         self.tab = t;
+        self.focus_rpc = false;
         self.panel = Panel::None;
         self.view_idx = None;
         self.file = None;
@@ -619,6 +646,9 @@ impl State {
         }
         self.field_error = None;
         self.sort_menu.close();
+        if self.panel == Panel::Settings {
+            return self.close_settings();
+        }
         if self.panel != Panel::None {
             if self.panel == Panel::UpdateConsent {
                 self.set_auto_updates(false);
@@ -651,6 +681,13 @@ impl State {
         }
         self.notice.clear()
     }
+
+    fn close_settings(&mut self) {
+        self.panel = Panel::None;
+        self.focus_rpc = false;
+        self.notice = std::mem::take(&mut self.sync_notice);
+    }
+
     pub fn settings(&mut self) {
         self.notice.clear();
         self.field_error = None;
@@ -664,10 +701,13 @@ impl State {
             ));
             return;
         };
-        let previous = self.lib.settings.clone();
-        self.lib.settings.rpc = rpc;
-        if !self.persist(false) {
-            self.lib.settings = previous;
+        // A failed preference change must not roll back or cancel a running import.
+        let previous = std::mem::replace(&mut self.lib.settings.rpc, rpc);
+        if !self.headless
+            && let Err(error) = self.db.save(&self.lib)
+        {
+            self.lib.settings.rpc = previous;
+            self.notice = error.to_string();
             return;
         }
         self.key_value = self.api.text.trim().to_owned();
@@ -675,7 +715,7 @@ impl State {
         if !self.headless {
             self.retry();
         }
-        self.panel = Panel::None;
+        self.close_settings();
     }
     pub fn cancel_scan(&mut self) {
         self.clear_initial_sync();
