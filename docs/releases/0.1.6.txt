@@ -1,0 +1,5 @@
+Archivist 0.1.6
+
+Defer menu bar icon creation until macOS has finished launching to address a startup crash on macOS 15.
+
+On Linux, Archivist only stays running after closing its last window when a system tray icon was successfully created.

@@ -548,13 +548,24 @@ fn main() -> anyhow::Result<()> {
         );
         smoke::exercise(h.clone());
     }
+    // On Linux the icon can render even when registering the tray on D-Bus
+    // fails. Only an actual tray should keep the app alive after window close.
+    #[cfg(not(target_os = "macos"))]
     let tray = if headless { None } else { tray(h.clone()) };
-    let app = if tray.is_some() {
+    #[cfg(not(target_os = "macos"))]
+    let keep_running = tray.is_some();
+    // A bundled macOS 15 app aborts if it creates the NSStatusItem before
+    // applicationDidFinishLaunching. Rune runs the init closure below after it.
+    #[cfg(target_os = "macos")]
+    let keep_running = !headless && tray_icon().is_ok();
+    let app = if keep_running {
         app.keep_running().windowless_at_login()
     } else {
         app
     };
     app.init(move || {
+        #[cfg(target_os = "macos")]
+        let tray = if headless { None } else { tray(h.clone()) };
         let mut state = State::new(db, lib, root, h, headless);
         if !headless {
             state.start(daemon);
