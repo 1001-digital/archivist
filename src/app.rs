@@ -86,8 +86,18 @@ fn rpc_override(input: &str) -> Option<String> {
     .then(|| input.to_owned())
 }
 
+enum ReviewRequest {
+    Wallet,
+    Tokens {
+        ids: Vec<String>,
+        input: Option<String>,
+    },
+    Retry,
+}
+
 #[derive(Clone, Default)]
 pub struct Review {
+    pub token_input: Option<String>,
     pub page: usize,
     pub source: Option<Source>,
     pub rows: Vec<Work>,
@@ -312,6 +322,7 @@ impl State {
         let (send, recv) = mpsc::channel::<u64>();
         self.sync = Some(send);
         let offline = std::env::var_os("ARCHIVIST_OFFLINE").is_some();
+        self.pins.offline = offline;
         self.worker = Some(thread::spawn(move || {
             let result = (|| -> Result<()> {
                 let db = Store::open(&dir.join("library.sqlite"))?;
@@ -344,9 +355,13 @@ impl State {
                         }
                         engine.local = process.as_ref().unwrap().node.clone();
                     }
-                    if !offline {
-                        h.update(|s, _| s.check_collections());
-                    }
+                    h.update_if(|s, _| {
+                        if s.pins.running.is_some() {
+                            return false;
+                        }
+                        s.check_collections();
+                        s.pins.running.is_some()
+                    });
                     let library = engine.db.load()?;
                     if let Err(e) = engine.reconcile(&library, generation, |snap| {
                         let snap = snap.clone();
@@ -580,6 +595,9 @@ impl State {
         if p != Panel::HtmlNetwork {
             self.file_player = None;
         }
+        if matches!(self.panel, Panel::Contract | Panel::Pin) && self.scan.is_some() {
+            self.cancel_scan();
+        }
         self.drop_hover = false;
         self.new_pin_request();
         self.local_pin = None;
@@ -757,7 +775,7 @@ impl State {
         self.field_error = None;
         let s = self.input.text.trim().to_owned();
         let artwork = self.panel == Panel::Contract;
-        let selected = !self.ids.text.trim().is_empty();
+        let mut selection = None;
         if artwork {
             if !chain::address(&s) {
                 self.field_error = Some((
@@ -773,9 +791,11 @@ impl State {
                 ));
                 return;
             }
-            if selected && let Err(e) = chain::ids(&self.ids.text) {
-                self.field_error = Some(("token-ids", e.to_string()));
-                return;
+            if !self.ids.text.trim().is_empty() {
+                let Some(request) = self.token_request() else {
+                    return;
+                };
+                selection = Some(request);
             }
         }
         if s.is_empty() {
@@ -828,7 +848,7 @@ impl State {
                         !source.account,
                         "This address does not identify an ERC-721 or ERC-1155 collection."
                     );
-                    if !selected {
+                    if selection.is_none() {
                         supply = c.supply(&source.address)
                     }
                 }
@@ -845,8 +865,8 @@ impl State {
                         s.pins.supply = supply;
                         s.scope = src;
                         if artwork && let Some(src) = s.scope.clone() {
-                            if selected {
-                                s.scan(src, true)
+                            if let Some(request) = selection {
+                                s.scan_inner(src, request)
                             } else {
                                 s.panel = Panel::ConfirmSync
                             }
@@ -894,33 +914,39 @@ impl State {
     }
     pub fn retry_metadata(&mut self) {
         if let Some(src) = self.review.source.clone() {
-            self.scan_inner(src, false, true)
+            self.scan_inner(src, ReviewRequest::Retry)
         }
     }
-    pub fn scan(&mut self, src: Source, manual: bool) {
-        self.scan_inner(src, manual, false)
+
+    fn token_request(&mut self) -> Option<ReviewRequest> {
+        match chain::ids(&self.ids.text) {
+            Ok(ids) => Some(ReviewRequest::Tokens {
+                ids,
+                input: Some(self.ids.text.clone()),
+            }),
+            Err(e) => {
+                self.field_error = Some(("token-ids", e.to_string()));
+                None
+            }
+        }
     }
-    fn scan_inner(&mut self, src: Source, manual: bool, retry: bool) {
+
+    pub fn scan(&mut self, src: Source) {
+        if src.account {
+            self.scan_inner(src, ReviewRequest::Wallet)
+        } else if let Some(request) = self.token_request() {
+            self.scan_inner(src, request)
+        }
+    }
+
+    fn scan_inner(&mut self, src: Source, request: ReviewRequest) {
         let Some(node) = self.node.clone() else {
             self.notice = "The node is starting.".into();
             return;
         };
-        let explicit = if manual {
-            match chain::ids(&self.ids.text) {
-                Ok(list) => Some(list),
-                Err(e) => {
-                    self.field_error = Some(("token-ids", e.to_string()));
-                    return;
-                }
-            }
-        } else {
-            None
-        };
-        let previous = if retry {
-            Some(self.review.clone())
-        } else {
-            None
-        };
+        let retry = matches!(request, ReviewRequest::Retry);
+        let previous = retry.then(|| self.review.clone());
+        let return_panel = self.panel;
         self.cancel_scan();
         self.progress = "Finding tokens…".into();
         self.notice.clear();
@@ -932,7 +958,18 @@ impl State {
         self.scan = Some(stop.clone());
         let h = self.h.clone();
         let c = self.chain();
-        let lib = self.lib.clone();
+        // Reviewing a few tokens should not copy the whole archive into the worker.
+        let previous_owned = src
+            .account
+            .then(|| self.lib.accounts.get(&src.address).cloned())
+            .flatten();
+        let known = src.account.then(|| {
+            self.lib
+                .items
+                .iter()
+                .map(|e| (e.work.key(), e.work.fingerprint.clone()))
+                .collect::<HashSet<_>>()
+        });
         thread::spawn(move || {
             let report = |msg: String| {
                 let cancel = stop.clone();
@@ -948,27 +985,28 @@ impl State {
                     source: Some(src.clone()),
                     ..Default::default()
                 });
-                let (tokens, notes) = if retry {
-                    (
+                let (tokens, notes) = match request {
+                    ReviewRequest::Retry => (
                         std::mem::take(&mut r.failed)
                             .into_iter()
                             .map(|(t, _)| t)
                             .collect(),
                         r.notes.clone(),
-                    )
-                } else if let Some(ids) = explicit {
-                    (
-                        ids.into_iter()
-                            .map(|id| TokenId {
-                                contract: src.address.clone(),
-                                id,
-                                multi: src.multi,
-                            })
-                            .collect(),
-                        "Selected IDs".into(),
-                    )
-                } else {
-                    c.discover(&src.address, src.account, src.multi, report)?
+                    ),
+                    ReviewRequest::Tokens { ids, input } => {
+                        r.token_input = input;
+                        (
+                            ids.into_iter()
+                                .map(|id| TokenId {
+                                    contract: src.address.clone(),
+                                    id,
+                                    multi: src.multi,
+                                })
+                                .collect(),
+                            "Selected IDs".into(),
+                        )
+                    }
+                    ReviewRequest::Wallet => c.discover(&src.address, true, src.multi, report)?,
                 };
                 r.notes = notes;
                 report(format!(
@@ -980,11 +1018,6 @@ impl State {
                 } else {
                     HashMap::from([(src.address.clone(), src.title.clone())])
                 };
-                let known: HashSet<_> = lib
-                    .items
-                    .iter()
-                    .map(|e| (e.work.key(), e.work.fingerprint.clone()))
-                    .collect();
                 let batch_size = if retry { 1 } else { 12 };
                 for (i, chunk) in tokens.chunks(batch_size).enumerate() {
                     chain::check(&stop)?;
@@ -996,16 +1029,19 @@ impl State {
                     ));
                     let works = c.artworks(&node, chunk, &groups, retry || tokens.len() == 1)?;
                     for (t, result) in chunk.iter().zip(works) {
-                        r.owned.insert(format!("{}:{}", t.contract, t.id));
+                        if src.account {
+                            r.owned.insert(format!("{}:{}", t.contract, t.id));
+                        }
                         let name = groups.get(&t.contract).unwrap_or(&t.contract);
                         match result {
                             Ok(w) => {
-                                if src.account && known.contains(&(w.key(), w.fingerprint.clone()))
-                                {
+                                if known.as_ref().is_some_and(|keys| {
+                                    keys.contains(&(w.key(), w.fingerprint.clone()))
+                                }) {
                                     r.old += 1;
                                     continue;
                                 }
-                                if w.spam.is_empty() || manual {
+                                if w.spam.is_empty() || !src.account {
                                     r.selected.insert(r.rows.len());
                                 }
                                 r.rows.push(w)
@@ -1016,7 +1052,7 @@ impl State {
                         }
                     }
                 }
-                if let Some(prev) = lib.accounts.get(&src.address) {
+                if let Some(prev) = previous_owned {
                     r.removed = prev.difference(&r.owned).count()
                 }
                 Ok(r)
@@ -1035,7 +1071,18 @@ impl State {
                             s.notice = "Scan finished. Review it in Activity.".into()
                         }
                     }
-                    Err(e) => s.notice = format!("{e:#}"),
+                    Err(e) => {
+                        if !retry
+                            && s.panel == Panel::Review
+                            && matches!(
+                                return_panel,
+                                Panel::Contract | Panel::ManagePins | Panel::Scope
+                            )
+                        {
+                            s.panel = return_panel;
+                        }
+                        s.notice = format!("{e:#}")
+                    }
                 }
             })
         });
@@ -1062,8 +1109,13 @@ impl State {
                     .filter_map(|w| w.token.as_ref().map(|t| t.id.clone())),
             );
         }
-        self.lib.add(works, r.source, r.owned);
-        self.select_account(String::new());
+        self.lib.add(works, r.source.clone(), r.owned.clone());
+        self.lib.active_account.clear();
+        if self.persist(true) {
+            self.show_selected_source();
+        } else {
+            self.review = r;
+        }
     }
     pub fn open_file(&mut self, f: File) {
         let path = if let Some((folder, _)) = self.folders.last() {
@@ -1187,7 +1239,32 @@ impl State {
             });
         });
     }
+    pub fn managed_pin(&self, i: usize) -> bool {
+        let Some(token) = self
+            .lib
+            .items
+            .get(i)
+            .and_then(|entry| entry.work.token.as_ref())
+        else {
+            return false;
+        };
+        self.lib
+            .manual
+            .get(&token.contract)
+            .is_some_and(|pins| pins.includes(&token.id))
+            && !self.lib.items.iter().enumerate().any(|(j, e)| {
+                j != i
+                    && e.work.token.as_ref().is_some_and(|other| {
+                        other.contract == token.contract && other.id == token.id
+                    })
+            })
+    }
     pub fn confirm_remove(&mut self, i: usize) {
+        if self.managed_pin(i) {
+            let address = self.lib.items[i].work.contract().to_owned();
+            self.manage_pins(&address);
+            return;
+        }
         self.remove_idx = Some(i);
         self.panel = Panel::Remove
     }
@@ -1195,7 +1272,7 @@ impl State {
         let Some(i) = self.remove_idx.take().filter(|&i| i < self.lib.items.len()) else {
             return;
         };
-        self.lib.items.remove(i);
+        self.lib.remove_version(i);
         self.save();
         self.panel = Panel::None;
         if self.view_idx == Some(i) || self.pop_idx == Some(i) {

@@ -599,11 +599,10 @@ fn scope(s: &State, p: Style) -> El {
         .key("switch-mode");
     let submit = |s: &mut State, _: &mut Tx| {
         if let Some(source) = s.scope.clone() {
-            let manual = !source.account && !s.ids.text.trim().is_empty();
-            if !source.account && !manual {
+            if !source.account && s.ids.text.trim().is_empty() {
                 s.panel = Panel::ConfirmSync
             } else {
-                s.scan(source, manual)
+                s.scan(source)
             }
         }
     };
@@ -656,7 +655,11 @@ fn scope(s: &State, p: Style) -> El {
         }
     };
     stack()
-        .child(dialog_scroll(body))
+        .child(dialog_scroll(body.key(if src.account {
+            "account-scope"
+        } else {
+            "collection-scope"
+        })))
         .child(actions(p, ok, submit))
 }
 fn review(s: &State, p: Style) -> El {
@@ -698,7 +701,25 @@ fn review(s: &State, p: Style) -> El {
         ),
         p,
     ));
-    if !r.notes.is_empty() {
+    if let Some(ids) = &r.token_input {
+        list = list
+            .child(caption(&src.address, p).wrap_anywhere().selectable(true))
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.)
+                    .child(
+                        p.label(format!("Token IDs · {ids}"), 13., 400., p.muted)
+                            .min_w(0.)
+                            .grow(1.)
+                            .truncate(),
+                    )
+                    .child(small(p, "edit-ids", "Edit token IDs", |s, _| {
+                        pins::edit_tokens(s)
+                    })),
+            );
+    } else if !r.notes.is_empty() {
         list = list.child(caption(&r.notes, p));
     }
     if !r.failed.is_empty() {
@@ -759,13 +780,17 @@ fn review(s: &State, p: Style) -> El {
     let visible: Vec<_> = groups.values().flatten().copied().collect();
     let total = visible.len() + r.failed.len();
     let page = r.page.min(total.saturating_sub(1) / 50);
-    let known: HashSet<_> = s.lib.items.iter().map(|e| e.work.key()).collect();
-    let versions: HashSet<_> = s
-        .lib
-        .items
-        .iter()
-        .map(|e| (e.work.key(), &e.work.fingerprint))
-        .collect();
+    let mut known = HashSet::new();
+    let mut versions = HashSet::new();
+    for e in &s.lib.items {
+        let Some(t) = &e.work.token else { continue };
+        if src.account || t.contract == src.address {
+            known.insert((&t.contract, &t.id));
+            if !src.account {
+                versions.insert((&t.id, &e.work.fingerprint));
+            }
+        }
+    }
     for ((group, contract), keys) in groups {
         let group = if !group.is_empty() {
             group
@@ -822,16 +847,17 @@ fn review(s: &State, p: Style) -> El {
             .take(((page + 1) * 50) - start.max(page * 50))
         {
             let w = &r.rows[i];
+            let Some(token) = &w.token else { continue };
             let sub = if !w.spam.is_empty() {
                 format!("Suspected spam · {}", w.spam)
-            } else if !src.account && versions.contains(&(w.key(), &w.fingerprint)) {
+            } else if !src.account && versions.contains(&(&token.id, &w.fingerprint)) {
                 "Already saved · keep an individual pin".into()
-            } else if known.contains(&w.key()) {
+            } else if known.contains(&(&token.contract, &token.id)) {
                 "New version · keeps the original".into()
             } else {
                 format!(
                     "#{}   ·   {}",
-                    w.token.as_ref().unwrap().id,
+                    token.id,
                     collections::count(w.paths.len(), "IPFS link")
                 )
             };
@@ -932,7 +958,7 @@ fn review(s: &State, p: Style) -> El {
                     p,
                     "import",
                     &match r.selected.len() {
-                        n if r.source.as_ref().is_some_and(|src| !src.account) => {
+                        n if !src.account => {
                             format!("Pin {}", collections::count(n, "token"))
                         }
                         0 => "Save source".into(),
@@ -941,9 +967,7 @@ fn review(s: &State, p: Style) -> El {
                     },
                     |s, _| s.accept(),
                 )
-                .disabled(
-                    r.selected.is_empty() && r.source.as_ref().is_some_and(|src| !src.account),
-                ),
+                .disabled(r.selected.is_empty() && !src.account),
             ),
         )
 }
@@ -983,7 +1007,7 @@ fn sources(s: &State, p: Style) -> El {
     ));
     if s.lib.sources.is_empty() {
         list = list.child(caption(
-            "Add an Ethereum address or ENS name to get started.",
+            "Add a wallet or Ethereum artwork to get started.",
             p,
         ));
     }
@@ -1026,7 +1050,7 @@ fn sources(s: &State, p: Style) -> El {
             let target = press(
                 p,
                 format!("source-{i}"),
-                format!("{} · {kind}", src.title),
+                format!("{} · {kind} · {}", src.title, short(&src.address)),
                 move |s, _| {
                     if account {
                         s.select_account(address.clone())
@@ -1063,11 +1087,12 @@ fn sources(s: &State, p: Style) -> El {
                         },
                     )
                     .label(format!(
-                        "{} {}",
+                        "{} {} · {}",
                         if account { "Refresh" } else { "Manage" },
-                        src.title
+                        src.title,
+                        short(&src.address)
                     ))
-                    .disabled(s.scan.is_some()),
+                    .disabled(account && s.scan.is_some()),
                 ),
             );
         }
@@ -1723,6 +1748,9 @@ pub(super) fn panel(
                 .key(match &s.node_editor {
                     Some(e) if e.confirming => "dialog-remove-node".to_owned(),
                     Some(_) => "dialog-edit-node".to_owned(),
+                    None if s.panel == Panel::Review && s.scan.is_some() => {
+                        "dialog-scan-progress".to_owned()
+                    }
                     None => format!("dialog-body-{:?}", s.panel),
                 })
                 .shrink()
@@ -1764,7 +1792,12 @@ pub(super) fn panel(
         let (left, y) = if s.panel == Panel::Add {
             (w - width - 56., 50.)
         } else {
-            (((w - 840.) / 2. - 8.).max(20.).min(w - width - 20.), 110.)
+            let left = match s.tab {
+                Tab::Activity => w - pane_pad(w) - width,
+                Tab::Stats => pane_pad(w) - 8.,
+                _ => collections::dimensions(p, w).0 - 8.,
+            };
+            (left.max(20.).min(w - width - 20.), 110.)
         };
         card = card.w(width).padding(16.).gap(8.).max_h(h - y - bottom);
         col().pt(y + inset).pl(left.max(12.)).pb(bottom)

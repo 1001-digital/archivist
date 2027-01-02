@@ -136,6 +136,13 @@ fn identity(s: &State, p: Style, address: &str, title: &str) -> El {
 }
 
 fn detail(p: Style, title: &str, value: &str) -> El {
+    if value.chars().count() > 32 || p.k.text_scale() > 1.5 {
+        return col()
+            .w_full()
+            .gap(4.)
+            .child(p.label(title, 14., 500., p.fg).w_full().wrap())
+            .child(p.label(value, 14., 400., p.muted).w_full().wrap_anywhere());
+    }
     row()
         .w_full()
         .center_y()
@@ -197,7 +204,11 @@ fn checked(sync: &CollectionSync) -> String {
     if sync.checked_at == 0 {
         return "No completed checks".into();
     }
-    let minutes = (jiff::Timestamp::now().as_second() - sync.checked_at).max(0) / 60;
+    let minutes = jiff::Timestamp::now()
+        .as_second()
+        .saturating_sub(sync.checked_at)
+        .max(0)
+        / 60;
     match minutes {
         0 => "Checked just now".into(),
         1..=59 => format!("Checked {minutes} min ago"),
@@ -205,7 +216,7 @@ fn checked(sync: &CollectionSync) -> String {
     }
 }
 
-fn toggle(s: &State, p: Style, address: &str, paused: bool) -> El {
+fn toggle(p: Style, address: &str, paused: bool) -> El {
     let addr = address.to_owned();
     btn(
         p,
@@ -213,7 +224,6 @@ fn toggle(s: &State, p: Style, address: &str, paused: bool) -> El {
         if paused { "Resume sync" } else { "Pause sync" },
         move |s, _| s.pause_sync(&addr, !paused),
     )
-    .disabled(s.scan.is_some())
 }
 
 pub(super) fn manage(s: &State, p: Style) -> El {
@@ -255,11 +265,12 @@ pub(super) fn manage(s: &State, p: Style) -> El {
                         s.panel = Panel::Unpin
                     }))
                     .child(gap())
-                    .child(toggle(s, p, addr, sync.paused).key("manage-toggle")),
+                    .child(toggle(p, addr, sync.paused).key("manage-toggle")),
             )
             .child(
                 btn(p, "check-now", "Check now", move |s, _| {
                     s.retry_collection(&a);
+                    s.query.clear();
                     s.goto(Tab::Activity)
                 })
                 .disabled(sync.paused || s.pins.running(addr)),
@@ -295,6 +306,8 @@ pub(super) fn manage(s: &State, p: Style) -> El {
             &format!("Individually pinned · {}", pins.ids.len()),
             p,
         ));
+        let page = pins.ids.iter().skip(50 * s.pins.page).take(50);
+        let visible: HashSet<_> = page.clone().collect();
         let works: HashMap<_, _> = s
             .lib
             .items
@@ -303,11 +316,11 @@ pub(super) fn manage(s: &State, p: Style) -> El {
                 e.work
                     .token
                     .as_ref()
-                    .filter(|t| t.contract == *addr)
+                    .filter(|t| t.contract == *addr && visible.contains(&t.id))
                     .map(|t| (t.id.as_str(), &e.work))
             })
             .collect();
-        for id in pins.ids.iter().skip(50 * s.pins.page).take(50) {
+        for id in page {
             let mut r = row().w_full().center_y().gap(12.);
             if let Some(w) = works.get(id.as_str()) {
                 r = r.child(thumb(s, p, w.preview(), 44., true))
@@ -320,10 +333,13 @@ pub(super) fn manage(s: &State, p: Style) -> El {
                         .min_w(0.)
                         .truncate(),
                 )
-                .child(btn(p, &format!("unpin-{id}"), "Unpin…", move |s, _| {
-                    s.pins.remove_id = Some(token.clone());
-                    s.panel = Panel::Unpin
-                })),
+                .child(
+                    btn(p, &format!("unpin-{id}"), "Unpin…", move |s, _| {
+                        s.pins.remove_id = Some(token.clone());
+                        s.panel = Panel::Unpin
+                    })
+                    .label(format!("Unpin token #{id}…")),
+                ),
             );
         }
     }
@@ -367,10 +383,23 @@ pub(super) fn unpin(s: &State, p: Style) -> El {
         .child(identity(s, p, a, &s.lib.name(a)))
         .child(rule(p));
     let label = if let Some(id) = &s.pins.remove_id {
-        body = body.child(caption(
-            &format!("Remove the individual pin for #{id}? Other sources will keep their copies."),
-            p,
-        ));
+        let keep = pins
+            .sync
+            .as_ref()
+            .is_some_and(|sync| !sync.paused || sync.discovered.contains(id))
+            || s.lib.wallet_saved(&format!("{a}:{id}"));
+        let consequence = if keep {
+            "Another source keeps this work in your library."
+        } else {
+            "This removes the work from your library. Files shared with other pins stay saved."
+        };
+        body = body.child(
+            caption(
+                &format!("Remove the individual pin for #{id}? {consequence}"),
+                p,
+            )
+            .wrap_anywhere(),
+        );
         "Unpin token"
     } else {
         let wallets = s
@@ -399,7 +428,7 @@ pub(super) fn unpin(s: &State, p: Style) -> El {
             ))
             .child(caption(
                 &format!(
-                    "Works remaining in your library · {}",
+                    "Works from this collection that will stay saved · {}",
                     wallets + pins.ids.len()
                 ),
                 p,
@@ -421,18 +450,32 @@ struct Counts<'a> {
     unavailable: usize,
 }
 
-pub(in crate::ui) fn activity(
-    s: &State,
+#[derive(Default)]
+pub(in crate::ui) struct PinActivity<'a> {
+    pub has_rows: bool,
+    versions: HashMap<(&'a str, &'a str), usize>,
+}
+
+impl PinActivity<'_> {
+    pub fn managed_pin(&self, w: &Work) -> bool {
+        w.token
+            .as_ref()
+            .is_some_and(|t| self.versions.get(&(t.contract.as_str(), t.id.as_str())) == Some(&1))
+    }
+}
+
+pub(in crate::ui) fn activity<'a>(
+    s: &'a State,
     p: Style,
     mut list: El,
     term: &str,
     width: f32,
-) -> (El, bool) {
+) -> (El, PinActivity<'a>) {
+    let mut activity = PinActivity::default();
     if s.lib.manual.is_empty() {
-        return (list, false);
+        return (list, activity);
     }
     let mut counts = HashMap::new();
-    let mut seen = HashSet::new();
     for e in s.lib.items.iter().rev() {
         let w = &e.work;
         let Some(t) = &w.token else { continue };
@@ -441,8 +484,13 @@ pub(in crate::ui) fn activity(
             .manual
             .get(&t.contract)
             .is_some_and(|pins| pins.includes(&t.id))
-            || !seen.insert((&t.contract, &t.id))
         {
+            continue;
+        }
+        // Count each token once in the summary, but keep the older versions removable.
+        let versions = activity.versions.entry((&t.contract, &t.id)).or_default();
+        *versions += 1;
+        if *versions > 1 {
             continue;
         }
         let c = counts
@@ -451,21 +499,21 @@ pub(in crate::ui) fn activity(
         if c.cover.is_empty() {
             c.cover = w.preview()
         }
-        if w.paths.iter().any(|path| s.snap.errors.contains_key(path))
-            || Stat::classify(w) == Stat::Broken
-        {
-            c.unavailable += 1
-        } else if matches!(w.location(), "Web" | "Arweave") {
-            c.external += 1
-        } else if s.snap.ready(w) {
-            c.pinned += 1
-        } else if w.paths.is_empty() && w.location() == "Onchain" {
-            c.onchain += 1
-        } else {
-            c.pending += 1
+        if w.paths.iter().any(|path| s.snap.errors.contains_key(path)) {
+            c.unavailable += 1;
+            continue;
+        }
+        // A pinned metadata file can still be waiting for its media to resolve.
+        match Stat::classify(w) {
+            Stat::Broken => c.unavailable += 1,
+            Stat::Pending => c.pending += 1,
+            Stat::Web | Stat::Arweave => c.external += 1,
+            Stat::Onchain if w.paths.is_empty() => c.onchain += 1,
+            _ if s.snap.ready(w) => c.pinned += 1,
+            _ => c.pending += 1,
         }
     }
-    let mut any = false;
+
     for src in s.lib.sources.iter().filter(|src| !src.account) {
         let addr = &src.address;
         let Some(pins) = s.lib.manual.get(addr) else {
@@ -474,24 +522,32 @@ pub(in crate::ui) fn activity(
         if !term.is_empty() && !src.title.to_lowercase().contains(term) && !addr.contains(term) {
             continue;
         }
-        any = true;
+        activity.has_rows = true;
         let c = counts.remove(addr.as_str()).unwrap_or_default();
-        let mut info = col()
-            .min_w(0.)
-            .grow(1.)
-            .gap(4.)
-            .child(p.label(&src.title, 16., 600., p.fg).w_full().truncate());
-        let mut controls = row().center_y().gap(8.);
+        let mut info = col().key("details").min_w(0.).grow(1.).gap(4.).child(
+            p.label(&src.title, 16., 600., p.fg)
+                .w_full()
+                .truncate()
+                .help(format!("{} · {addr}", src.title)),
+        );
+        let mut controls = row().key("actions").center_y().gap(8.);
         let status = if let Some(sync) = &pins.sync {
             let running = s.pins.running(addr);
             if !running && !sync.paused && (!sync.error.is_empty() || c.unavailable > 0) {
                 let a = addr.clone();
-                controls =
-                    controls.child(btn(p, &format!("retry-{addr}"), "Retry", move |s, _| {
+                controls = controls.child(
+                    btn(p, &format!("retry-{addr}"), "Retry", move |s, _| {
                         s.retry_collection(&a)
-                    }));
+                    })
+                    .label(format!("Retry {} · {}", src.title, short(addr))),
+                );
             }
-            controls = controls.child(toggle(s, p, addr, sync.paused));
+            controls = controls.child(toggle(p, addr, sync.paused).label(format!(
+                "{} sync for {} · {}",
+                if sync.paused { "Resume" } else { "Pause" },
+                src.title,
+                short(addr)
+            )));
             if running {
                 s.pins.progress.clone()
             } else if sync.paused {
@@ -501,7 +557,13 @@ pub(in crate::ui) fn activity(
             } else if sync.checked_at == 0 {
                 "Waiting to scan…".into()
             } else {
-                format!("{} · {} discovered", checked(sync), sync.discovered.len())
+                let mut status =
+                    format!("{} · {} discovered", checked(sync), sync.discovered.len());
+                if !sync.coverage.is_empty() {
+                    status.push_str(" · ");
+                    status.push_str(&sync.coverage);
+                }
+                status
             }
         } else {
             format!("{} selected", collections::count(pins.ids.len(), "token"))
@@ -520,15 +582,18 @@ pub(in crate::ui) fn activity(
         .join(" · ");
         info = info.child(p.label(status, 14., 400., p.fg).w_full().wrap_anywhere());
         if !summary.is_empty() {
-            info = info.child(caption(&summary, p))
+            info = info.child(caption(&summary, p).key("summary"))
         }
         let a = addr.clone();
-        controls = controls.child(btn(p, &format!("manage-{addr}"), "Manage", move |s, _| {
-            s.manage_pins(&a)
-        }));
+        controls = controls.child(
+            btn(p, &format!("manage-{addr}"), "Manage", move |s, _| {
+                s.manage_pins(&a)
+            })
+            .label(format!("Manage pins for {} · {}", src.title, short(addr))),
+        );
         let mut r = row().w_full().gap(16.).center_y();
         if !c.cover.is_empty() {
-            r = r.child(thumb(s, p, c.cover, 64., true))
+            r = r.child(thumb(s, p, c.cover, 64., true).key("cover"))
         }
         r = r.child(info);
         let body = if width < p.k.text_size(740.) {
@@ -540,12 +605,13 @@ pub(in crate::ui) fn activity(
             .child(rule(p).key(format!("divider-{addr}")))
             .child(body.py(20.).key(format!("sync-{addr}")));
     }
-    (list, any)
+    (list, activity)
 }
 
 pub(super) fn token_review(s: &State, p: Style) -> Option<El> {
     let review = &s.review;
     let src = review.source.as_ref()?;
+    review.token_input.as_ref()?;
     if review.selected.len() != review.rows.len()
         || src.account
         || !review.failed.is_empty()
@@ -607,11 +673,7 @@ pub(super) fn token_review(s: &State, p: Style) -> Option<El> {
                         B::Ghost,
                         Size::Regular,
                         |s, _| {
-                            s.review = Default::default();
-                            s.panel = Panel::Contract;
-                            if let Some(src) = &s.scope {
-                                s.input = TextEdit::new(&src.address)
-                            }
+                            edit_tokens(s);
                         },
                     ))
                     .child(primary(p, "import", &format!("Pin {count}"), |s, _| {
@@ -619,4 +681,15 @@ pub(super) fn token_review(s: &State, p: Style) -> Option<El> {
                     })),
             ),
     )
+}
+
+pub(super) fn edit_tokens(s: &mut State) {
+    if let (Some(src), Some(ids)) = (&s.review.source, &s.review.token_input) {
+        s.input = TextEdit::new(&src.address);
+        s.ids = TextEdit::new(ids);
+        s.review = Default::default();
+        s.notice.clear();
+        s.field_error = None;
+        s.panel = Panel::Contract;
+    }
 }

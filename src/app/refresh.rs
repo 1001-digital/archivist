@@ -30,7 +30,7 @@ fn removed(lib: &Library, key: &str) -> bool {
         .is_some_and(|(address, _)| lib.removed.contains_key(address))
 }
 
-pub(super) fn reusable(lib: &Library) -> HashMap<String, bool> {
+fn reusable(lib: &Library) -> HashMap<String, bool> {
     // Match the gallery's latest version. A newer broken entry must not be
     // hidden by an earlier successful one.
     let mut saved = HashMap::new();

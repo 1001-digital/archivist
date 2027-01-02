@@ -1232,6 +1232,18 @@ fn pin_dialogs_fit_minimum_window_and_large_text() {
     assert!(rt.state.lib.manual[&address].sync.as_ref().unwrap().paused);
     rt.click("manage-toggle");
     assert!(!rt.state.lib.manual[&address].sync.as_ref().unwrap().paused);
+    rt.update(|s, _| {
+        let sync = s
+            .lib
+            .manual
+            .get_mut(&address)
+            .unwrap()
+            .sync
+            .as_mut()
+            .unwrap();
+        sync.error = "Cannot reach Ethereum.".into();
+        s.pins.supply = Some("9".repeat(78));
+    });
     for scale in [1., 2.] {
         rt.set_system_text_scale(scale);
         for panel in [
@@ -1259,4 +1271,104 @@ fn pin_dialogs_fit_minimum_window_and_large_text() {
             }
         }
     }
+}
+
+#[test]
+fn pin_review_preserves_draft_after_returning_from_activity() {
+    let mut rt = app();
+    rt.set_system_reduced_motion(true);
+    for n in [1, 3, 4] {
+        let ids = (42..42 + n)
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let address = rt.state.lib.items[0].work.contract().to_owned();
+        rt.update(|s, _| {
+            s.goto(Tab::Activity);
+            let mut rows: Vec<_> = s.lib.items.iter().take(n).map(|e| e.work.clone()).collect();
+            for w in &mut rows {
+                w.token.as_mut().unwrap().contract = address.clone();
+            }
+            s.review = crate::app::Review {
+                source: Some(Source {
+                    address: address.clone(),
+                    account: false,
+                    multi: false,
+                    title: "Orbit".into(),
+                }),
+                token_input: Some(ids.clone()),
+                selected: (0..n).collect(),
+                rows,
+                ..Default::default()
+            };
+            // A different dialog can reuse the address and token fields before review resumes.
+            s.input = TextEdit::new("other.eth");
+            s.ids = TextEdit::new("");
+            s.scope = None;
+        });
+        rt.frame(0.);
+        rt.click("review-import");
+        rt.click(if n <= 3 { "cancel" } else { "edit-ids" });
+        assert_eq!(rt.state.panel, Panel::Contract);
+        assert_eq!(rt.state.input.text, address);
+        assert_eq!(rt.state.ids.text, ids);
+        assert!(rt.state.review.source.is_none());
+    }
+}
+
+#[test]
+fn activity_distinguishes_pending_metadata_from_pinned_artwork_and_protects_manual_pins() {
+    let mut rt = app();
+    rt.set_system_reduced_motion(true);
+    let address = rt.state.lib.items[0].work.contract().to_owned();
+    rt.update(|s, _| {
+        let first = &mut s.lib.items[0].work;
+        first.issue = Work::WAITING_IPFS.into();
+        first.image.clear();
+        first.fingerprint.clear();
+        assert!(s.snap.ready(first));
+        s.lib.sources.push(Source {
+            address: address.clone(),
+            title: "Orbit".into(),
+            account: false,
+            multi: false,
+        });
+        let pins = s.lib.manual.entry(address.clone()).or_default();
+        pins.ids.insert("42".into());
+        let sync = pins.sync.get_or_insert_with(Default::default);
+        sync.checked_at = jiff::Timestamp::now().as_second();
+        sync.coverage = "Coverage uncertain".into();
+        sync.discovered.insert("42".into());
+        s.goto(Tab::Activity);
+    });
+    rt.frame(0.);
+    let tree = rt.accessibility_json();
+    let summary = rune::rune_json::to_string(&tree).unwrap();
+    assert!(summary.contains("1 pending"));
+    assert!(summary.contains("Coverage uncertain"));
+    assert_eq!(
+        find(&tree, "cancel-0").unwrap()["name"],
+        "Manage pins for Orbit #42…"
+    );
+    rt.click("cancel-0");
+    assert_eq!(rt.state.panel, Panel::ManagePins);
+    rt.click("unpin-42");
+    let summary = rune::rune_json::to_string(&rt.accessibility_json()).unwrap();
+    assert!(summary.contains("Another source keeps this work"));
+    rt.click("cancel");
+    rt.update(|s, _| {
+        let mut newer = s.lib.items[0].clone();
+        newer.work.fingerprint = "updated".into();
+        newer.work.image = "Orbit".into();
+        newer.work.issue.clear();
+        s.lib.items.push(newer);
+    });
+    rt.frame(0.);
+    let tree = rt.accessibility_json();
+    assert_eq!(
+        find(&tree, "cancel-0").unwrap()["name"],
+        "Remove artwork version Orbit #42…"
+    );
+    rt.click("cancel-0");
+    assert_eq!(rt.state.panel, Panel::Remove);
 }

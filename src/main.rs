@@ -411,6 +411,7 @@ fn main() -> anyhow::Result<()> {
                     sample_pins(s);
                     let src = s.scope.clone().unwrap();
                     s.review.source = Some(src.clone());
+                    s.review.token_input = Some("42, 43, 44".into());
                     for e in s.lib.items.iter().take(3) {
                         let mut w = e.work.clone();
                         w.token.as_mut().unwrap().contract = src.address.clone();

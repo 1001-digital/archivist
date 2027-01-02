@@ -1093,12 +1093,14 @@ fn activity(s: &State, p: Style, width: f32) -> (El, String) {
     let pad = pane_pad(width);
     let mut list = scroll("jobs").pb(20.);
     let mut heading = row()
+        .key("activity-heading")
         .w_full()
         .center_y()
         .gap(8.)
         .child(p.label("Activity", 20., 600., p.fg))
         .child(gap());
     let controls = row()
+        .key("activity-controls")
         .center_y()
         .gap(8.)
         .child(navigation(
@@ -1119,12 +1121,13 @@ fn activity(s: &State, p: Style, width: f32) -> (El, String) {
         list = list
             .child(heading.py(12.))
             .child(controls)
-            .child(el().h(12.));
+            .child(el().key("activity-spacing").h(12.));
     } else {
         heading = heading.h(72.).child(controls);
         list = list.child(heading);
     }
-    if (s.scan.is_some() && !s.importing) || s.review.source.is_some() {
+    let has_review = (s.scan.is_some() && !s.importing) || s.review.source.is_some();
+    if has_review {
         let (title, detail) = if s.scan.is_some() {
             ("View scan progress", s.progress.as_str())
         } else {
@@ -1136,7 +1139,7 @@ fn activity(s: &State, p: Style, width: f32) -> (El, String) {
                     .map_or("", |src| src.title.as_str()),
             )
         };
-        list = list.child(rule(p)).child(
+        list = list.child(rule(p).key("review-divider")).child(
             option_row(p, "review-import", title, detail, open(Panel::Review)).child(icon(
                 s,
                 "chevron-right",
@@ -1146,7 +1149,7 @@ fn activity(s: &State, p: Style, width: f32) -> (El, String) {
         );
     }
     let term = s.query.text.to_lowercase();
-    let (list_with_sync, has_sync) = dialogs::pins::activity(s, p, list, &term, width - 2. * pad);
+    let (list_with_sync, pins) = dialogs::pins::activity(s, p, list, &term, width - 2. * pad);
     list = list_with_sync;
     let jobs: Vec<_> = s
         .lib
@@ -1165,7 +1168,7 @@ fn activity(s: &State, p: Style, width: f32) -> (El, String) {
     let total = jobs.len();
     let done = jobs.iter().filter(|(_, e)| s.snap.ready(&e.work)).count();
     let page = s.jobs_page.min(total.saturating_sub(1) / 100);
-    if total == 0 && !has_sync {
+    if total == 0 && !pins.has_rows && !has_review {
         let (title, details) = if term.is_empty() {
             (
                 "No activity yet",
@@ -1234,7 +1237,9 @@ fn activity(s: &State, p: Style, width: f32) -> (El, String) {
                 .w(p.k.text_size(104.)),
             );
         let pause = if e.paused { "Resume" } else { "Pause" };
-        let (remove_icon, remove) = if e.work.token.is_some() {
+        let (remove_icon, remove) = if pins.managed_pin(&e.work) {
+            ("sliders-horizontal", "Manage pins for")
+        } else if e.work.token.is_some() {
             ("trash", "Remove artwork version")
         } else if ready {
             ("pin-off", "Unpin")
@@ -1265,10 +1270,13 @@ fn activity(s: &State, p: Style, width: f32) -> (El, String) {
                 &format!("{remove} {title}…"),
                 move |s, _| s.confirm_remove(i),
             ));
-        list = list.child(rule(p)).child(job);
+        list = list
+            .child(rule(p).key(format!("job-divider-{i}")))
+            .child(job);
         if failure {
             list = list.child(
                 p.label(status, 13., 400., p.danger)
+                    .key(format!("job-error-{i}"))
                     .wrap_anywhere()
                     .w_full()
                     .pb(12.)
@@ -1285,7 +1293,11 @@ fn activity(s: &State, p: Style, width: f32) -> (El, String) {
             100,
             |s, i| s.jobs_page = i,
         )),
-        format!("{done} of {total} pinned"),
+        if total == 0 {
+            String::new()
+        } else {
+            format!("IPFS jobs · {done} of {total} pinned")
+        },
     )
 }
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {

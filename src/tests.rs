@@ -861,6 +861,11 @@ fn token_ranges() {
     assert!(ids("1-90000000").is_err());
     assert!(ids("1, xyz").is_err());
     assert!(ids("0").is_ok());
+    let max = ethabi::ethereum_types::U256::MAX.to_string();
+    assert_eq!(ids(&format!("{max},{max}")).unwrap(), [max]);
+    assert!(ids("1--1").is_err());
+    assert_eq!(ids("0-60000,30000-99999,0-99999").unwrap().len(), 100000);
+    assert!(ids("0-99999,100000").is_err());
 }
 #[test]
 #[ignore = "uses a mainnet RPC"]

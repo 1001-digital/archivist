@@ -96,6 +96,10 @@ impl Library {
         }
         self.manual.remove(contract);
         self.reset_pin_filter(contract);
+        self.wallet_history.retain(|key| {
+            key.split_once(':')
+                .is_none_or(|(address, _)| address != contract)
+        });
         self.hidden.remove(contract);
         self.removed
             .insert(contract.to_owned(), self.name(contract));
@@ -107,8 +111,17 @@ impl Library {
             if s.account
                 && let Some(old) = self.accounts.insert(s.address.clone(), owned)
             {
-                self.wallet_history
-                    .extend(old.difference(&self.accounts[&s.address]).cloned());
+                // A wallet scan also reports excluded contracts and works that
+                // were never saved. A sale should protect only archived work.
+                let sold: HashSet<_> = old.difference(&self.accounts[&s.address]).collect();
+                if !sold.is_empty() {
+                    self.wallet_history
+                        .extend(self.items.iter().filter_map(|e| {
+                            e.work.token.as_ref()?;
+                            let key = e.work.key();
+                            sold.contains(&key).then_some(key)
+                        }));
+                }
             }
             if let Some(existing) = self
                 .sources
@@ -123,17 +136,24 @@ impl Library {
         if works.is_empty() {
             return;
         }
-        let mut keys: HashSet<_> = self
-            .items
-            .iter()
-            .map(|e| (e.work.key(), e.work.fingerprint.clone()))
-            .collect();
-        let mut latest: HashMap<String, usize> = self
-            .items
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (e.work.key(), i))
-            .collect();
+        // Discovery can publish many small metadata batches. Only index
+        // versions of incoming works instead of cloning every archived key.
+        fn identity(work: &Work) -> (Option<&str>, &str) {
+            match &work.token {
+                Some(t) => (Some(&t.contract), &t.id),
+                None => (None, &work.fingerprint),
+            }
+        }
+        let incoming: HashSet<_> = works.iter().map(identity).collect();
+        let mut keys = HashSet::new();
+        let mut latest = HashMap::new();
+        for (i, e) in self.items.iter().enumerate() {
+            if incoming.contains(&identity(&e.work)) {
+                let key = e.work.key();
+                keys.insert((key.clone(), e.work.fingerprint.clone()));
+                latest.insert(key, i);
+            }
+        }
         let when = jiff::Timestamp::now().as_second();
         for work in works {
             if self.removed.contains_key(work.contract()) {

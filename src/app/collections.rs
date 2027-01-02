@@ -85,7 +85,7 @@ impl State {
         }
     }
 
-    pub(super) fn merge_batch(&mut self, batch: Vec<Work>) {
+    pub(super) fn merge_batch(&mut self, batch: Vec<Work>) -> bool {
         let waiting = self.view_idx.or(self.pop_idx).filter(|&i| {
             self.lib
                 .items
@@ -93,13 +93,15 @@ impl State {
                 .is_some_and(|e| e.work.media().is_empty())
         });
         self.lib.add(batch, None, Default::default());
-        self.save();
+        self.file_rows.take();
+        let saved = self.persist(true);
         self.load_thumbs();
         if let Some(i) = waiting
             && i < self.lib.items.len()
         {
             self.start_artwork(i)
         }
+        saved
     }
 
     // Initial IPFS reads have a short timeout to keep discovery responsive.
@@ -184,6 +186,11 @@ impl State {
 
     pub fn select_account(&mut self, address: String) {
         self.lib.active_account = address;
+        self.show_selected_source();
+        self.save();
+    }
+
+    pub(super) fn show_selected_source(&mut self) {
         self.page = 0;
         self.collection_page = 0;
         self.query.clear();
@@ -193,7 +200,6 @@ impl State {
         } else {
             Tab::Collections
         });
-        self.save();
     }
 
     pub fn open_collection(&mut self, address: &str) {

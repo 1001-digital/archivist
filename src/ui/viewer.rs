@@ -62,6 +62,18 @@ pub(super) fn options(s: &State, p: Style) -> El {
         }
         list = list.child(identity.build(p.k));
     }
+    if s.managed_pin(i) {
+        return list.child(rule(p)).child(
+            option_row(
+                p,
+                "remove",
+                "Manage pins",
+                "This artwork is pinned directly or through its collection.",
+                move |s, _| s.confirm_remove(i),
+            )
+            .child(icon(s, "chevron-right", 16., p.muted)),
+        );
+    }
     let remove = if w.token.is_some() {
         "Remove artwork version…"
     } else if s.snap.files.get(w.media()).is_some_and(File::html) {

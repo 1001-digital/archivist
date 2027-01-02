@@ -149,7 +149,7 @@ Ignored offline tests use temporary Kubo repositories. The local HTTPS test also
 | --- | --- |
 | `ARCHIVIST_HOME` | Select a separate data directory. |
 | `ARCHIVIST_KUBO` | Select a Kubo binary. |
-| `ARCHIVIST_OFFLINE` | Start bundled Kubo offline and disable update checks. Ethereum and web access are separate. |
+| `ARCHIVIST_OFFLINE` | Start bundled Kubo offline and skip automatic collection and update checks. Manual Ethereum and web requests still use the network. |
 | `ARCHIVIST_WAYLAND` | Keep Wayland when XWayland is also available. |
 | `ETH_RPC_URL` | Set the initial mainnet RPC URL for a new profile. Use the full endpoint URL here. |
 | `EVMNOW_API_KEY` | Supply a personal EVM.NOW collection API key for this session. |

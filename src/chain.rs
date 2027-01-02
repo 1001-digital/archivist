@@ -22,34 +22,42 @@ pub fn address(s: &str) -> bool {
     s.len() == 42 && s.starts_with("0x") && s[2..].bytes().all(|c| c.is_ascii_hexdigit())
 }
 pub fn ids(input: &str) -> Result<Vec<String>> {
-    let mut result = BTreeSet::new();
+    const LIMIT: usize = 100_000;
+    let decimal = |value: &str| {
+        let value = value.trim();
+        ensure!(!value.is_empty(), "Enter decimal token IDs");
+        U256::from_dec_str(value).map_err(|_| anyhow!("Enter decimal token IDs"))
+    };
+    let mut ranges = Vec::new();
     for piece in input.split(',') {
-        ensure!(
-            !piece.trim().is_empty()
-                && !piece.trim().starts_with('-')
-                && !piece.trim().ends_with('-'),
-            "Enter decimal token IDs"
-        );
-        let mut halves = piece.trim().split('-');
-        let a = U256::from_dec_str(halves.next().unwrap().trim())
-            .map_err(|_| anyhow!("Enter decimal token IDs"))?;
-        let b = if let Some(b) = halves.next() {
-            U256::from_dec_str(b.trim()).map_err(|_| anyhow!("Invalid range"))?
+        let (start, end) = if let Some((a, b)) = piece.split_once('-') {
+            (decimal(a)?, decimal(b)?)
         } else {
-            a
+            let id = decimal(piece)?;
+            (id, id)
         };
-        ensure!(a <= b, "Start the range with the smaller token ID.");
-        ensure!(
-            halves.next().is_none()
-                && b - a < U256::from(100000)
-                && result.len() + (b - a).as_usize() < 100000,
-            "Check the range. Select up to 100,000 tokens at once."
-        );
-        for i in 0..=(b - a).as_usize() {
-            result.insert(a + i);
-        }
+        ensure!(start <= end, "Start the range with the smaller token ID.");
+        ranges.push((start, end));
     }
-    Ok(result.into_iter().map(|n| n.to_string()).collect())
+    // Count only distinct IDs and expand overlapping ranges just once.
+    ranges.sort_unstable();
+    let mut result = Vec::new();
+    let mut through = None;
+    for (mut start, end) in ranges {
+        if let Some(last) = through {
+            if end <= last {
+                continue;
+            }
+            start = start.max(last + U256::one());
+        }
+        ensure!(
+            end - start < U256::from(LIMIT - result.len()),
+            "Select up to 100,000 tokens at once."
+        );
+        result.extend((0..=(end - start).as_usize()).map(|offset| (start + offset).to_string()));
+        through = Some(end);
+    }
+    Ok(result)
 }
 fn hash(data: impl AsRef<[u8]>) -> String {
     hex::encode(Keccak256::digest(data.as_ref()))
@@ -606,42 +614,97 @@ impl Chain {
         report: impl Fn(String),
     ) -> Result<(Vec<TokenId>, String)> {
         let stop = &*self.stop;
-        if self.use_index {
+        let indexed = if self.use_index {
             report("Checking EVM.NOW…".into());
             match self.index(addr, owner, multi, stop) {
-                Ok(items) => {
-                    return Ok((items, "EVM.NOW index · coverage depends on indexing".into()));
+                Ok(items) => Some(items),
+                Err(_) => {
+                    report("Index unavailable. Checking Ethereum…".into());
+                    None
                 }
-                Err(_) => report("Index unavailable. Checking Ethereum…".into()),
             }
+        } else {
+            None
+        };
+        check(stop)?;
+        // ERC-1155 supply may count copies rather than distinct token IDs.
+        let supply = if owner || multi {
+            None
+        } else {
+            self.word(addr, "totalSupply()", "").ok()
+        };
+        check(stop)?;
+        let indexed = match indexed {
+            Some(items) if supply.is_none_or(|n| n <= U256::from(items.len())) => {
+                return Ok((items, "EVM.NOW index · coverage depends on indexing".into()));
+            }
+            Some(items) => {
+                report("Index is behind reported supply. Checking Ethereum…".into());
+                Some(items)
+            }
+            None => None,
+        };
+        if let Some(count) = supply.filter(|n| !n.is_zero() && *n <= U256::from(1_000_000))
+            && let Ok(tokens) = self.enumerate(addr, count.as_usize(), &report)
+        {
+            return Ok((tokens, "Contract enumeration".into()));
         }
         check(stop)?;
-        if !owner
-            && !multi
-            && let Ok(count) = self.word(addr, "totalSupply()", "")
-            && count <= U256::from(1_000_000)
-            && !count.is_zero()
-        {
-            let mut list = Vec::new();
-            for i in 0..count.as_usize() {
-                check(stop)?;
-                if i % 20 == 0 {
-                    report(format!("Reading token {i} of {count}"))
-                }
-                let Ok(id) = self.word(addr, "tokenByIndex(uint256)", &format!("{i:064x}")) else {
-                    break;
-                };
-                list.push(TokenId {
+        let history = self.logs(addr, owner, multi, stop, report);
+        check(stop)?;
+        let Some(items) = indexed else { return history };
+        // A lagging index can still contain deployment mints absent from transfer logs.
+        let mut tokens: BTreeSet<_> = items.into_iter().collect();
+        match history {
+            Ok((more, _)) => tokens.extend(more),
+            Err(error) if tokens.is_empty() => return Err(error),
+            Err(_) => {
+                return Ok((
+                    tokens.into_iter().collect(),
+                    "Incomplete index · could not verify transfer history".into(),
+                ));
+            }
+        }
+        let note = if supply.is_some_and(|n| n > U256::from(tokens.len())) {
+            "Incomplete coverage · fewer works found than reported supply"
+        } else {
+            "Index and transfer history · deployment mints may be missing"
+        };
+        Ok((tokens.into_iter().collect(), note.into()))
+    }
+
+    fn enumerate(
+        &self,
+        addr: &str,
+        count: usize,
+        report: &impl Fn(String),
+    ) -> Result<Vec<TokenId>> {
+        // Probe once before batching. Many contracts expose supply without enumeration.
+        let mut seen = HashSet::new();
+        let mut tokens = Vec::new();
+        while tokens.len() < count {
+            check(&self.stop)?;
+            let start = tokens.len();
+            report(format!("Reading token {} of {count}", start + 1));
+            let end = if start == 0 {
+                1
+            } else {
+                (start + 40).min(count)
+            };
+            let calls: Vec<_> = (start..end)
+                .map(|i| (addr, "tokenByIndex(uint256)", format!("{i:064x}")))
+                .collect();
+            for response in self.read_many(&calls)? {
+                let id = U256::from_big_endian(&response?[..32]);
+                ensure!(seen.insert(id), "Duplicate token in contract enumeration");
+                tokens.push(TokenId {
                     contract: addr.into(),
-                    multi,
+                    multi: false,
                     id: id.to_string(),
                 });
             }
-            if list.len() == count.as_usize() {
-                return Ok((list, "Contract enumeration".into()));
-            }
         }
-        self.logs(addr, owner, multi, stop, report)
+        Ok(tokens)
     }
     fn index_page(
         &self,
@@ -733,7 +796,10 @@ impl Chain {
                     multi
                 };
                 let id = item["tokenId"].as_str().context("Missing id")?;
-                ensure!(U256::from_dec_str(id).is_ok(), "Invalid token");
+                ensure!(!id.is_empty(), "Missing token ID");
+                let id = U256::from_dec_str(id)
+                    .map_err(|_| anyhow!("Invalid token"))?
+                    .to_string();
                 if let Some(name) = item["contract"]["name"]
                     .as_str()
                     .filter(|n| !n.trim().is_empty())
@@ -747,17 +813,17 @@ impl Chain {
                     self.indexed_uris
                         .lock()
                         .unwrap()
-                        .insert((contract.to_lowercase(), id.into()), uri.to_owned());
+                        .insert((contract.to_lowercase(), id.clone()), uri.to_owned());
                 }
                 if item["isSpam"] == true || item["contract"]["isSpam"] == true {
                     self.flagged
                         .lock()
                         .unwrap()
-                        .insert((contract.to_lowercase(), id.into()));
+                        .insert((contract.to_lowercase(), id.clone()));
                 }
                 out.insert(TokenId {
                     contract: contract.to_lowercase(),
-                    id: id.into(),
+                    id,
                     multi,
                 });
             }
@@ -1385,11 +1451,7 @@ mod tests {
 
     #[test]
     fn contract_form_reviews_only_requested_tokens_and_sync_catches_up() {
-        use crate::{
-            app::Panel,
-            library::{Library, Store},
-            tests::library_ui,
-        };
+        use crate::{app::Panel, library::Store, tests::library_ui};
         let encode = |v: &str| {
             json!(format!(
                 "0x{}",
@@ -1418,7 +1480,8 @@ mod tests {
             _ => panic!("Unexpected request {req}"),
         });
         let db = Store::open(std::path::Path::new(":memory:")).unwrap();
-        let mut rt = library_ui(db, Library::default());
+        let lib = db.load().unwrap();
+        let mut rt = library_ui(db, lib);
         rt.set_system_reduced_motion(true);
         let wait = |rt: &mut rune::Runtime<crate::app::State>| {
             let start = std::time::Instant::now();
@@ -1439,6 +1502,20 @@ mod tests {
         });
         wait(&mut rt);
         assert_eq!(rt.state.review.rows.len(), 1, "{}", rt.state.notice);
+        rt.update(|s, _| {
+            s.db.save(&s.lib).unwrap();
+            s.headless = false;
+            s.db.0.execute_batch("PRAGMA query_only=ON").unwrap();
+            s.accept();
+            assert_eq!(s.panel, Panel::Review);
+            assert!(!s.notice.is_empty());
+            assert!(s.lib.manual.is_empty() && s.lib.items.is_empty());
+            assert_eq!(s.review.rows.len(), 1);
+            assert!(s.review.selected.contains(&0));
+            s.db.0.execute_batch("PRAGMA query_only=OFF").unwrap();
+            s.headless = true;
+        });
+        rt.frame(0.);
         rt.click("import");
         assert!(rt.state.lib.manual[CONTRACT].sync.is_none());
         rt.update(|s, _| {
@@ -1498,6 +1575,17 @@ mod tests {
         assert_eq!(rt.state.review.rows.len(), 1);
         assert_eq!(rt.state.review.rows[0].key(), format!("{CONTRACT}:42"));
         assert!(rt.state.lib.manual[CONTRACT].sync.is_none());
+
+        rt.update(|s, _| {
+            s.lib.settings.rpc = mock_rpc(|_| json!("0x2")).url;
+            s.panel = Panel::Contract;
+            s.ids = rune::TextEdit::new("42, 44-46");
+            s.scan(s.lib.sources[0].clone());
+        });
+        wait(&mut rt);
+        assert_eq!(rt.state.panel, Panel::Contract);
+        assert_eq!(rt.state.ids.text, "42, 44-46");
+        assert!(!rt.state.notice.is_empty());
     }
 
     fn mock_rpc(handler: impl Fn(Value) -> Value + Send + 'static) -> Chain {
@@ -1945,6 +2033,84 @@ mod tests {
         assert_eq!(results[2].as_deref().unwrap(), "uri-1");
         assert!(results[3].is_err());
         assert_eq!(results[4].as_deref().unwrap(), "uri-3");
+    }
+
+    #[test]
+    fn incomplete_index_falls_back_to_contract_ids() {
+        let c = routed_chain("", "", |n, req| {
+            if n == 0 {
+                assert_eq!(req.method(), "GET");
+                return Ok((
+                    200,
+                    json!({"status":"completed","tokens":[{"tokenId":"042"},{"tokenId":"42"}]}),
+                ));
+            }
+            let rpc: Value = serde_json::from_reader(req.into_body().into_reader()).unwrap();
+            let input = rpc["params"][0]["data"].as_str().unwrap();
+            let word = match n {
+                1 => {
+                    assert_eq!(input, "0x18160ddd");
+                    2
+                }
+                2 => {
+                    assert!(input.starts_with("0x4f6ccce7"));
+                    42
+                }
+                3 => {
+                    assert!(input.ends_with('1'));
+                    917
+                }
+                _ => panic!("Unexpected extra RPC request"),
+            };
+            Ok((200, json!({"result":format!("0x{word:064x}")})))
+        });
+        let (tokens, notes) = c.discover(CONTRACT, false, false, |_| {}).unwrap();
+        assert_eq!(
+            tokens.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["42", "917"]
+        );
+        assert_eq!(notes, "Contract enumeration");
+    }
+
+    #[test]
+    fn duplicate_enumeration_uses_index_and_logs_without_claiming_completeness() {
+        let c = routed_chain("", "", |n, req| {
+            if n == 0 {
+                return Ok((
+                    200,
+                    json!({"status":"completed","tokens":[{"tokenId":"42"}]}),
+                ));
+            }
+            let rpc: Value = serde_json::from_reader(req.into_body().into_reader()).unwrap();
+            let result = match rpc["method"].as_str().unwrap() {
+                "eth_call" => json!(format!("0x{:064x}", if n == 1 { 5 } else { 42 })),
+                "eth_blockNumber" => json!("0x0"),
+                "eth_getLogs" => json!([{"address":CONTRACT,"topics":[null,null,null,"0x3"]}]),
+                _ => panic!("Unexpected RPC request"),
+            };
+            Ok((200, json!({"result":result})))
+        });
+        let (tokens, notes) = c.discover(CONTRACT, false, false, |_| {}).unwrap();
+        assert_eq!(
+            tokens.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["3", "42"]
+        );
+        assert!(notes.contains("Incomplete"));
+    }
+
+    #[test]
+    fn editions_do_not_compare_token_count_to_copy_supply() {
+        let c = routed_chain("", "", |n, req| {
+            assert_eq!(n, 0);
+            assert_eq!(req.method(), "GET");
+            Ok((
+                200,
+                json!({"status":"completed","tokens":[{"tokenId":"0007"}]}),
+            ))
+        });
+        let (tokens, _) = c.discover(CONTRACT, false, true, |_| {}).unwrap();
+        assert_eq!(tokens[0].id, "7");
+        assert!(tokens[0].multi);
     }
 
     #[test]
