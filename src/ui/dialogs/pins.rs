@@ -12,7 +12,7 @@ pub(super) fn add(s: &State, p: Style) -> El {
         ),
         (
             "add-art",
-            "Ethereum artwork",
+            "Collection",
             "Pin a collection or selected tokens",
             Panel::Contract,
         ),

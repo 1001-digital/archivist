@@ -36,7 +36,7 @@ Hide and Remove apply across all sources. Collections are identified by contract
 
 ### Pin art without owning it
 
-Choose **+ → Ethereum artwork** and enter an Ethereum mainnet contract address. No wallet connection is needed. [View the contract form](docs/images/pin-contract.png).
+Choose **+ → Collection** and enter an Ethereum mainnet contract address. No wallet connection is needed. [View the contract form](docs/images/pin-contract.png).
 
 - Leave **Token IDs** empty to review the contract. **Pin & sync collection** starts discovery in the background. Archivist checks for new mints on launch and every 24 hours while running. Future mints can increase storage use.
 - Enter a single decimal ID, a list or ranges such as `42, 118, 200-250` to review only those works. Individual pins stay independent of collection sync and wallet ownership.
