@@ -21,6 +21,23 @@ const ENS_COLLECTION: &str = "ENS";
 pub fn address(s: &str) -> bool {
     s.len() == 42 && s.starts_with("0x") && s[2..].bytes().all(|c| c.is_ascii_hexdigit())
 }
+pub fn unnamed(addr: &str, title: &str) -> bool {
+    title.trim().is_empty() || title == addr || (address(addr) && title == abbreviated(addr))
+}
+
+fn abbreviated(addr: &str) -> String {
+    format!("{}…{}", &addr[..8], &addr[36..])
+}
+
+fn metadata_name(uri: &str) -> Option<String> {
+    // Only read metadata embedded in the contract. Never follow external URLs here.
+    let bytes = media::inline(uri, 1024 * 1024).ok()?;
+    let data: Value = serde_json::from_slice(&bytes).ok()?;
+    let name = data["name"].as_str()?.trim();
+    (!name.is_empty() && name.len() <= 512 && !name.contains(char::is_control))
+        .then(|| name.to_owned())
+}
+
 pub fn ids(input: &str) -> Result<Vec<String>> {
     const LIMIT: usize = 100_000;
     let decimal = |value: &str| {
@@ -276,11 +293,11 @@ impl Chain {
                 .is_ok_and(|v| v == 1.into())
         };
         let multi = supports("d9b67a26");
-        let name = self
-            .string(addr, "name()", "")
-            .unwrap_or_else(|_| format!("{}…{}", &addr[..8], &addr[36..]));
         if multi || supports("80ac58cd") || code.as_str().is_some_and(|s| s.contains("63c87b56dd"))
         {
+            let name = self
+                .collection_name(addr)?
+                .unwrap_or_else(|| abbreviated(addr));
             Ok(Some((name, multi)))
         } else {
             Ok(None)
@@ -301,31 +318,58 @@ impl Chain {
             .map(|t| t.contract.as_str())
             .collect::<BTreeSet<_>>();
         let mut names = self.indexed_names.lock().unwrap().clone();
-        for addr in &contracts {
+        self.read_names(&contracts, &mut names)?;
+        Ok(names)
+    }
+
+    pub fn collection_name(&self, addr: &str) -> Result<Option<String>> {
+        let mut names = HashMap::new();
+        self.read_names(&BTreeSet::from([addr]), &mut names)?;
+        Ok(names.remove(addr))
+    }
+
+    fn read_names(
+        &self,
+        contracts: &BTreeSet<&str>,
+        names: &mut HashMap<String, String>,
+    ) -> Result<()> {
+        for &addr in contracts {
             if addr.eq_ignore_ascii_case(ENS_REGISTRAR) {
-                names.insert((*addr).into(), ENS_COLLECTION.into());
+                names.insert(addr.into(), ENS_COLLECTION.into());
             }
         }
-        let calls = contracts
-            .into_iter()
-            .filter(|addr| !names.contains_key(*addr))
-            .map(|addr| (addr, "name()", String::new()))
-            .collect::<Vec<_>>();
-        for group in calls.chunks(40) {
-            check(&self.stop)?;
-            // A failing name() call should not make a whole account unbrowsable.
-            let Ok(results) = self.read_many(group) else {
-                continue;
-            };
-            for ((addr, _, _), res) in group.iter().zip(results) {
-                if let Ok(name) = res.and_then(decode_string)
-                    && !name.trim().is_empty()
-                {
-                    names.insert((*addr).to_owned(), name);
+        for sig in ["name()", "contractURI()"] {
+            let calls = contracts
+                .iter()
+                .copied()
+                .filter(|addr| !names.contains_key(*addr))
+                .map(|addr| (addr, sig, String::new()))
+                .collect::<Vec<_>>();
+            for group in calls.chunks(40) {
+                check(&self.stop)?;
+                // Optional naming methods must never block browsing a collection.
+                let Ok(results) = self.read_many(group) else {
+                    continue;
+                };
+                for ((addr, _, _), res) in group.iter().zip(results) {
+                    let Ok(value) = res.and_then(decode_string) else {
+                        continue;
+                    };
+                    let name = if sig == "contractURI()" {
+                        let Some(name) = metadata_name(&value) else {
+                            continue;
+                        };
+                        name
+                    } else {
+                        value.trim().to_owned()
+                    };
+                    if !unnamed(addr, &name) {
+                        names.insert((*addr).to_owned(), name);
+                    }
                 }
             }
         }
-        Ok(names)
+        check(&self.stop)
     }
     fn token_uris(&self, tokens: &[TokenId]) -> Result<Vec<Result<String>>> {
         // The .eth registrar has no tokenURI. Only send ordinary tokens to RPC.
@@ -1232,6 +1276,60 @@ mod tests {
 
     const ROOT: &str = "QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn";
     const CONTRACT: &str = "0x036721e5a769cc48b3189efbb9cce4471e8a48b1";
+
+    #[test]
+    fn unnamed_contract_uses_embedded_contract_metadata() {
+        let c = mock_http(|req| {
+            let result = match req["method"].as_str().unwrap() {
+                "eth_getCode" => json!("0x1234"),
+                "eth_call" => match req["params"][0]["data"].as_str().unwrap() {
+                    "0x06fdde03" => {
+                        return (
+                            200,
+                            json!({"jsonrpc":"2.0","id":1,"error":{"code":3,"message":"execution reverted"}}),
+                        );
+                    }
+                    "0xe8a3d485" => {
+                        let data = base64::engine::general_purpose::STANDARD
+                            .encode(r#"{"name":" Opepen "}"#);
+                        let uri = format!("data:application/json;base64,{data}");
+                        json!(format!(
+                            "0x{}",
+                            hex::encode(ethabi::encode(&[ethabi::Token::String(uri)]))
+                        ))
+                    }
+                    x if x.starts_with("0x01ffc9a7") => json!(format!("0x{:064x}", 1)),
+                    other => panic!("Unexpected call {other}"),
+                },
+                _ => panic!("Unexpected request {req}"),
+            };
+            (200, json!({"id":1,"jsonrpc":"2.0","result":result}))
+        });
+        assert_eq!(c.detect(CONTRACT).unwrap(), Some(("Opepen".into(), true)));
+        let token = TokenId {
+            contract: CONTRACT.into(),
+            id: "1".into(),
+            multi: true,
+        };
+        assert_eq!(c.collection_names(&[token]).unwrap()[CONTRACT], "Opepen");
+    }
+
+    #[test]
+    fn collection_metadata_ignores_external_or_invalid_names() {
+        assert_eq!(
+            metadata_name("data:application/json,%7B%22name%22%3A%22Art%22%7D").as_deref(),
+            Some("Art")
+        );
+        for uri in [
+            "https://example.org/metadata",
+            "ipfs://example",
+            "data:,invalid",
+            r#"data:,{"name":" "}"#,
+            r#"data:,{"name":123}"#,
+        ] {
+            assert_eq!(metadata_name(uri), None);
+        }
+    }
 
     #[test]
     fn ens_metadata_ignores_request_time_but_tracks_changes() {

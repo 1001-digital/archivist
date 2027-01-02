@@ -206,6 +206,23 @@ impl State {
         tokens: Vec<TokenId>,
         notes: &str,
     ) -> Option<Vec<TokenId>> {
+        if !chain::unnamed(&src.address, &src.title)
+            && let Some(saved) = self
+                .lib
+                .sources
+                .iter_mut()
+                .find(|s| !s.account && s.address == src.address)
+            && chain::unnamed(&saved.address, &saved.title)
+        {
+            saved.title.clone_from(&src.title);
+            for entry in &mut self.lib.items {
+                if entry.work.contract() == src.address
+                    && chain::unnamed(&src.address, &entry.work.collection)
+                {
+                    entry.work.collection.clone_from(&src.title);
+                }
+            }
+        }
         let sync = self.lib.manual.get_mut(&src.address)?.sync.as_mut()?;
         self.pins.progress = format!("{} discovered · {notes}", tokens.len());
         let before = sync.discovered.len();
@@ -269,7 +286,7 @@ impl State {
         }
     }
 
-    pub(crate) fn run_collection(&mut self, src: Source, node: Node, mut c: Chain, now: i64) {
+    pub(crate) fn run_collection(&mut self, mut src: Source, node: Node, mut c: Chain, now: i64) {
         let address = src.address.clone();
         let stop = Arc::new(AtomicBool::new(false));
         c.stop = stop.clone();
@@ -295,6 +312,11 @@ impl State {
                     tokens.iter().all(|t| t.contract == address),
                     "Unexpected contract in collection scan"
                 );
+                if chain::unnamed(&address, &src.title)
+                    && let Some(name) = c.collection_name(&address)?
+                {
+                    src.title = name;
+                }
                 let (send, recv) = mpsc::channel();
                 let cancelled = stop.clone();
                 let coverage = notes.clone();
@@ -484,6 +506,27 @@ mod tests {
             s.collection_batch("art", vec![Work::pending(&second, "art")], 2, 2);
             assert_eq!(s.lib.items.len(), 2);
             assert_eq!(s.lib.items[1].work.key(), "art:3");
+        });
+    }
+
+    #[test]
+    fn sync_upgrades_only_placeholder_collection_names() {
+        profile().update(|s, _| {
+            let mut src = source("art");
+            src.title = "Opepen".into();
+            let tokens = vec![token("1"), token("2")];
+            s.lib.add(
+                vec![
+                    Work::pending(&tokens[0], "art"),
+                    Work::pending(&tokens[1], "Known"),
+                ],
+                None,
+                Default::default(),
+            );
+            s.prepare_collection(&src, tokens, "test").unwrap();
+            assert_eq!(s.lib.sources[0].title, "Opepen");
+            assert_eq!(s.lib.items[0].work.collection, "Opepen");
+            assert_eq!(s.lib.items[1].work.collection, "Known");
         });
     }
 
