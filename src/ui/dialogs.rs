@@ -1,4 +1,5 @@
 mod nodes;
+pub(super) mod pins;
 
 use super::*;
 use crate::app::files::LocalPin;
@@ -599,7 +600,11 @@ fn scope(s: &State, p: Style) -> El {
     let submit = |s: &mut State, _: &mut Tx| {
         if let Some(source) = s.scope.clone() {
             let manual = !source.account && !s.ids.text.trim().is_empty();
-            s.scan(source, manual)
+            if !source.account && !manual {
+                s.panel = Panel::ConfirmSync
+            } else {
+                s.scan(source, manual)
+            }
         }
     };
     let mut body = stack()
@@ -645,7 +650,7 @@ fn scope(s: &State, p: Style) -> El {
                 p,
             ));
         if s.ids.text.trim().is_empty() {
-            "Review entire collection"
+            "Review collection"
         } else {
             "Review selected IDs"
         }
@@ -679,6 +684,9 @@ fn review(s: &State, p: Style) -> El {
             open(Panel::Pin),
         ));
     };
+    if let Some(cards) = pins::token_review(s, p) {
+        return cards;
+    }
     let hidden = r.rows.iter().filter(|w| !w.spam.is_empty()).count();
     let mut list = col().w_full().gap(6.).child(caption(
         &format!(
@@ -752,6 +760,12 @@ fn review(s: &State, p: Style) -> El {
     let total = visible.len() + r.failed.len();
     let page = r.page.min(total.saturating_sub(1) / 50);
     let known: HashSet<_> = s.lib.items.iter().map(|e| e.work.key()).collect();
+    let versions: HashSet<_> = s
+        .lib
+        .items
+        .iter()
+        .map(|e| (e.work.key(), &e.work.fingerprint))
+        .collect();
     for ((group, contract), keys) in groups {
         let group = if !group.is_empty() {
             group
@@ -810,6 +824,8 @@ fn review(s: &State, p: Style) -> El {
             let w = &r.rows[i];
             let sub = if !w.spam.is_empty() {
                 format!("Suspected spam · {}", w.spam)
+            } else if !src.account && versions.contains(&(w.key(), &w.fingerprint)) {
+                "Already saved · keep an individual pin".into()
             } else if known.contains(&w.key()) {
                 "New version · keeps the original".into()
             } else {
@@ -910,24 +926,28 @@ fn review(s: &State, p: Style) -> El {
             |s, i| s.review.page = i,
         ))
         .child(rule(p))
-        .child(controls.child(gap()).child(primary(
-            p,
-            "import",
-            &match r.selected.len() {
-                0 => "Save source".into(),
-                n if p.k.text_scale() > 1.5 => format!("Save {n}"),
-                n => format!("Save {}", collections::count(n, "artwork")),
-            },
-            |s, _| s.accept(),
-        )))
+        .child(
+            controls.child(gap()).child(
+                primary(
+                    p,
+                    "import",
+                    &match r.selected.len() {
+                        n if r.source.as_ref().is_some_and(|src| !src.account) => {
+                            format!("Pin {}", collections::count(n, "token"))
+                        }
+                        0 => "Save source".into(),
+                        n if p.k.text_scale() > 1.5 => format!("Save {n}"),
+                        n => format!("Save {}", collections::count(n, "artwork")),
+                    },
+                    |s, _| s.accept(),
+                )
+                .disabled(
+                    r.selected.is_empty() && r.source.as_ref().is_some_and(|src| !src.account),
+                ),
+            ),
+        )
 }
 fn sources(s: &State, p: Style) -> El {
-    let current = s.active_source().or_else(|| {
-        s.lib
-            .sources
-            .iter()
-            .find(|src| s.tab == Tab::Gallery && !src.account && src.address == s.filter)
-    });
     let choice = |target: El, title: &str, subtitle: Option<String>, selected: bool| {
         let mut name = row().w_full().center_y().gap(8.).child(
             p.label(title, 15., 500., p.fg)
@@ -953,13 +973,13 @@ fn sources(s: &State, p: Style) -> El {
         target.child(text)
     };
     let mut list = col().w_full().gap(4.).child(choice(
-        press(p, "all-accounts", "All accounts", |s, _| {
+        press(p, "all-accounts", "All sources", |s, _| {
             s.select_account(String::new())
         })
         .w_full(),
-        "All accounts",
+        "All sources",
         None,
-        current.is_none(),
+        s.lib.active_account.is_empty(),
     ));
     if s.lib.sources.is_empty() {
         list = list.child(caption(
@@ -967,46 +987,95 @@ fn sources(s: &State, p: Style) -> El {
             p,
         ));
     }
-    for (i, src) in s.lib.sources.iter().enumerate() {
-        let address = src.address.clone();
-        let account = src.account;
-        let kind = if account { "Account" } else { "Collection" };
-        let target = press(
-            p,
-            format!("source-{i}"),
-            format!("{} · {kind}", src.title),
-            move |s, _| {
+    for wallets in [true, false] {
+        if wallets && s.lib.sources.iter().any(|src| src.account) {
+            list = list.child(caption("Wallets", p))
+        }
+        if !wallets && !s.lib.manual.is_empty() {
+            list = list
+                .child(rule(p))
+                .child(caption("Pinned", p))
+                .child(choice(
+                    press(p, "all-pinned", "All pinned artworks", |s, _| {
+                        s.select_account(crate::library::PINNED.into())
+                    })
+                    .w_full(),
+                    "All pinned artworks",
+                    None,
+                    s.lib.active_account == crate::library::PINNED,
+                ));
+        }
+        for (i, src) in s
+            .lib
+            .sources
+            .iter()
+            .enumerate()
+            .filter(|(_, src)| src.account == wallets)
+        {
+            let address = src.address.clone();
+            let account = src.account;
+            let kind = if account {
+                "Wallet".to_string()
+            } else if let Some(pins) = s.lib.manual.get(&address)
+                && pins.sync.is_none()
+            {
+                collections::count(pins.ids.len(), "token")
+            } else {
+                "Entire collection".into()
+            };
+            let target = press(
+                p,
+                format!("source-{i}"),
+                format!("{} · {kind}", src.title),
+                move |s, _| {
+                    if account {
+                        s.select_account(address.clone())
+                    } else {
+                        s.select_account(format!("pin:{address}"))
+                    }
+                },
+            )
+            .grow(1.)
+            .min_w(0.);
+            let entry = choice(
+                target,
+                &short(&src.title),
+                Some(format!("{kind}   ·   {}", short(&src.address))),
                 if account {
-                    s.select_account(address.clone())
+                    s.lib.active_account == src.address
                 } else {
-                    s.lib.active_account.clear();
-                    s.open_collection(&address)
-                }
-            },
-        )
-        .grow(1.)
-        .min_w(0.);
-        let entry = choice(
-            target,
-            &short(&src.title),
-            Some(format!("{kind}   ·   {}", short(&src.address))),
-            current == Some(src),
-        );
-        let refresh = src.clone();
-        list = list.child(rule(p)).child(
-            row().w_full().center_y().gap(8.).child(entry).child(
-                btn(p, &format!("refresh-{i}"), "Refresh", move |s, _| {
-                    s.refresh(refresh.clone())
-                })
-                .label(format!("Refresh {}", src.title))
-                .disabled(s.scan.is_some()),
-            ),
-        );
+                    s.lib.active_account.strip_prefix("pin:") == Some(&src.address)
+                },
+            );
+            let refresh = src.clone();
+            list = list.child(rule(p)).child(
+                row().w_full().center_y().gap(8.).child(entry).child(
+                    btn(
+                        p,
+                        &format!("refresh-{i}"),
+                        if account { "Refresh" } else { "Manage" },
+                        move |s, _| {
+                            if account {
+                                s.refresh(refresh.clone())
+                            } else {
+                                s.manage_pins(&refresh.address)
+                            }
+                        },
+                    )
+                    .label(format!(
+                        "{} {}",
+                        if account { "Refresh" } else { "Manage" },
+                        src.title
+                    ))
+                    .disabled(s.scan.is_some()),
+                ),
+            );
+        }
     }
     stack()
         .child(dialog_scroll(list).key("source-list").max_h(340.))
         .child(rule(p))
-        .child(actions(p, "Add account", open(Panel::Account)))
+        .child(actions(p, "Add", open(Panel::Add)))
 }
 fn refresh_options(s: &State, p: Style) -> El {
     let Some(source) = s.active_source() else {
@@ -1090,12 +1159,25 @@ fn collection_options(s: &State, p: Style) -> El {
         )
         .child(el().h(4.))
         .child(rule(p))
+        .child(if s.lib.manual.contains_key(&s.action_contract) {
+            let address = s.action_contract.clone();
+            option_row(
+                p,
+                "manage-pins",
+                "Manage pins",
+                "View the works pinned directly from this contract.",
+                move |s, _| s.manage_pins(&address),
+            )
+            .child(icon(s, "chevron-right", 16., p.muted))
+        } else {
+            el()
+        })
         .child(
             option_row(
                 p,
                 "hide-collection",
                 "Hide collection",
-                "Hide across all accounts and keep the files pinned.",
+                "Hide across all sources and keep the files pinned.",
                 |s, _| s.hide_collection(false),
             )
             .child(icon(s, "eye-off", 17., p.muted)),
@@ -1416,7 +1498,7 @@ fn drop_collection(s: &State, p: Style) -> El {
         .child(p.label(s.lib.name(&s.action_contract),16.,600.,p.fg).w_full().wrap_anywhere())
         .child(text(&s.action_contract).font(p.k.ty.mono).color(p.muted).w_full().wrap_anywhere())
         .child(caption(
-            "This removes all versions across accounts and unpins IPFS files used only by this collection. Shared and independent pins stay. Future scans will skip this collection until you restore it.",
+            "This stops collection sync, removes all versions across wallets and manual artwork pins, and unpins IPFS files used only by this collection. Shared and independent pins stay. Future scans will skip this collection until you restore it.",
             p,
         ));
     stack()
@@ -1493,6 +1575,18 @@ pub(super) fn panel(
         s.reset_results()
     };
     let (title, content) = match s.panel {
+        Panel::Add => ("Add", pins::add(s, p)),
+        Panel::Contract => ("Add Ethereum artwork", pins::form(s, p)),
+        Panel::ConfirmSync => ("Pin collection?", pins::confirm(s, p)),
+        Panel::ManagePins => ("Manage pins", pins::manage(s, p)),
+        Panel::Unpin => (
+            if s.pins.remove_id.is_some() {
+                "Unpin token?"
+            } else {
+                "Unpin collection?"
+            },
+            pins::unpin(s, p),
+        ),
         Panel::Search => (
             "Search library",
             stack()
@@ -1533,8 +1627,15 @@ pub(super) fn panel(
         },
         Panel::UpdateConsent => ("Check for updates automatically?", update_consent(p)),
         Panel::Scope => ("Pin", scope(s, p)),
-        Panel::Review => ("Review import", review(s, p)),
-        Panel::Sources => ("Accounts & collections", sources(s, p)),
+        Panel::Review => (
+            if s.review.source.as_ref().is_some_and(|src| !src.account) {
+                "Review tokens"
+            } else {
+                "Review import"
+            },
+            review(s, p),
+        ),
+        Panel::Sources => ("Sources", sources(s, p)),
         Panel::Refresh => ("Refresh options", refresh_options(s, p)),
         Panel::Detail => ("File details", detail(s, p, s.file.as_ref().unwrap())),
         Panel::ExpandedArtwork | Panel::ExpandedHtml => {
@@ -1654,6 +1755,22 @@ pub(super) fn panel(
                 ),
         )
     }
+    let menu_width = match s.panel {
+        Panel::Add => Some(p.k.text_size(316.).min(w - 48.)),
+        Panel::Sources => Some(p.k.text_size(390.).min(w - 48.)),
+        _ => None,
+    };
+    let placement = if let Some(width) = menu_width {
+        let (left, y) = if s.panel == Panel::Add {
+            (w - width - 56., 50.)
+        } else {
+            (((w - 840.) / 2. - 8.).max(20.).min(w - width - 20.), 110.)
+        };
+        card = card.w(width).padding(16.).gap(8.).max_h(h - y - bottom);
+        col().pt(y + inset).pl(left.max(12.)).pb(bottom)
+    } else {
+        col().pt(top + inset).pb(bottom).center()
+    };
     // Rune's standard dialog has symmetric margins. Reserve a taller top band for window chrome.
     Dialog::new("modal")
         .open(true)
@@ -1662,8 +1779,14 @@ pub(super) fn panel(
         .content_key("dialog")
         .click_outside(true)
         .on_close_tx(dismiss)
-        .scrim(el().fill(Color::BLACK.alpha(if p.k.dark { 0.52 } else { 0.24 })))
-        .layer_box(col().pt(top + inset).pb(bottom).center())
+        .scrim(el().fill(Color::BLACK.alpha(if menu_width.is_some() {
+            0.
+        } else if p.k.dark {
+            0.52
+        } else {
+            0.24
+        })))
+        .layer_box(placement)
         .content(card)
         .build(layer);
 }

@@ -1,9 +1,11 @@
+mod pins;
 use crate::{
     chain::Work,
     connections::{Connection as KuboConnection, Sessions},
     kubo::{File, Node},
 };
 use anyhow::Result;
+pub use pins::*;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -66,6 +68,10 @@ pub struct AccountCheck {
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct Library {
     #[serde(default)]
+    pub manual: BTreeMap<String, ManualPins>,
+    #[serde(default)]
+    pub wallet_history: HashSet<String>,
+    #[serde(default)]
     pub account_checks: HashMap<String, AccountCheck>,
     pub tag: String,
     pub items: Vec<Entry>,
@@ -88,6 +94,8 @@ impl Library {
         if contract.is_empty() {
             return;
         }
+        self.manual.remove(contract);
+        self.reset_pin_filter(contract);
         self.hidden.remove(contract);
         self.removed
             .insert(contract.to_owned(), self.name(contract));
@@ -96,8 +104,11 @@ impl Library {
     }
     pub fn add(&mut self, works: Vec<Work>, source: Option<Source>, owned: BTreeSet<String>) {
         if let Some(s) = source {
-            if s.account {
-                self.accounts.insert(s.address.clone(), owned);
+            if s.account
+                && let Some(old) = self.accounts.insert(s.address.clone(), owned)
+            {
+                self.wallet_history
+                    .extend(old.difference(&self.accounts[&s.address]).cloned());
             }
             if let Some(existing) = self
                 .sources
@@ -220,6 +231,7 @@ impl Store {
             // Persist on the next save. Update preflight must remain read-only.
             lib.settings.rpc_migrated = true;
         }
+        lib.migrate_pins();
         Ok(lib)
     }
     pub fn save(&self, s: &Library) -> Result<()> {

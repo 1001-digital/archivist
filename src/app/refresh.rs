@@ -30,7 +30,7 @@ fn removed(lib: &Library, key: &str) -> bool {
         .is_some_and(|(address, _)| lib.removed.contains_key(address))
 }
 
-fn reusable(lib: &Library) -> HashMap<String, bool> {
+pub(super) fn reusable(lib: &Library) -> HashMap<String, bool> {
     // Match the gallery's latest version. A newer broken entry must not be
     // hidden by an earlier successful one.
     let mut saved = HashMap::new();
@@ -274,7 +274,7 @@ impl State {
         } else if self.scan.is_some() {
             self.notice = "Finish or stop the current scan first.".into();
         } else {
-            self.scan(source, false);
+            self.refresh_pins(source);
         }
     }
 

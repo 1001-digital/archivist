@@ -20,19 +20,30 @@ On Linux, extract the package and run `./install-for-me.sh` to install for your 
 
 ## Browse
 
-1. Enter an address or ENS name and choose **Browse**. On your first sync, choose **Skip to library** or press Escape to browse while Archivist keeps working. **Show progress** in the status bar brings the loader back. **Stop** cancels the scan. Use **+** to add another account.
+1. Enter an address or ENS name and choose **Browse**. On your first sync, choose **Skip to library** or press Escape to browse while Archivist keeps working. **Show progress** in the status bar brings the loader back. **Stop** cancels the scan. Use **+ → Wallet** to add another account.
 2. Choose a collection to open its gallery. The **Gallery** tab shows all visible works for the selected account. Use the magnifier to search by title, collection, token ID, contract or resolved CID.
 3. Open an artwork and use the arrows to step through the gallery. If a token includes both an image and an animation, you can switch between them. Use **Expand artwork** to fill the current window. Choose the inward arrows at the top right or press Escape to restore the details. **Detach artwork** opens a separate viewer that follows your gallery selection. The **…** beside the title opens artwork options, including the full contract and token ID. Select the **Playback** row to review network access.
-4. Use the account menu to switch accounts or see the complete archive. Refresh a saved account to update ownership and retry unavailable metadata. The archive retains previously saved works after a sale. Refresh checks the originally resolved address. Enter the ENS name again to resolve its current owner.
+4. Use **All sources** to switch between wallets, pinned contracts and the complete archive. Refresh a saved account to update ownership and retry unavailable metadata. The archive retains previously saved works after a sale. Refresh checks the originally resolved address. Enter the ENS name again to resolve its current owner.
 
-**Refresh** in the account menu reuses a complete account check for five minutes, including after a restart. After that it checks ownership and fetches metadata for new or incomplete works and tokens whose indexed URI changed. The first check of an older library uses saved artwork and records the current indexed URIs for future comparisons.
+**Refresh** in the source menu reuses a complete account check for five minutes, including after a restart. After that it checks ownership and fetches metadata for new or incomplete works and tokens whose indexed URI changed. The first check of an older library uses saved artwork and records the current indexed URIs for future comparisons.
 
 In Collections, Gallery, or Stats, click the refresh icon beside the selected account to open **Refresh options**. **Check now** skips the five-minute wait. **Force refresh** also rereads metadata for every included token. Use it for changes behind the same URL or when the index has no URI. These actions cover the account regardless of search filters. Removed collections stay excluded.
 
-The menu beside a collection applies across all saved accounts. Collections are identified by contract address, including when names match.
+Hide and Remove apply across all sources. Collections are identified by contract address, including when names match.
 
 - **Hide collection** removes the collection from browsing and keeps its pins. Choose **Manage → Show** to bring it back.
 - **Remove** deletes all versions of that collection from the library and releases pins used only by those entries. It excludes the contract from future imports. Choose **Manage → Allow import** and refresh the account to bring it back. This does not affect ownership on Ethereum.
+
+### Pin art without owning it
+
+Choose **+ → Ethereum artwork** and enter an Ethereum mainnet contract address. No wallet connection is needed. [View the contract form](docs/images/pin-contract.png).
+
+- Leave **Token IDs** empty to review the contract. **Pin & sync collection** starts discovery in the background. Archivist checks for new mints on launch and every 24 hours while running. Future mints can increase storage use.
+- Enter a single decimal ID, a list or ranges such as `42, 118, 200-250` to review only those works. Individual pins stay independent of collection sync and wallet ownership.
+
+Use **All sources** to see each work once. Choose **All pinned artworks** or a specific pinned contract to narrow the view. Older manual imports keep their saved works. Choose **Manage → Sync entire collection** beside an import to opt in.
+
+In **Activity**, check discovery and pin progress or retry a failed scan. Discovery depends on contract and index coverage. An external file can still require its original host. **Pause sync** keeps archived works and stops discovery until you resume. **Manage → Unpin collection** releases only works no longer needed by wallets or individual pins. IPFS files shared with other works or independent pins remain saved.
 
 ### Keyboard and navigation
 
@@ -79,7 +90,7 @@ Archivist reads token metadata for the whole account. An item without readable m
 
 **Broken** shows the last known reason on each card. In **Stats → Broken by reason**, choose **Retry** beside a reason to retry that group across all pages. Select the reason itself to inspect the works first. A work leaves that group when it recovers or its reported reason changes. Choose **Retry metadata** on a card or in the viewer to fetch that token again. **Retry all broken** on Stats or in a Broken gallery includes all pages within the current account, search and collection filters. Retries use the contract’s current token URI and do not rescan ownership. Stop a running batch from the status bar. Completed batches are saved.
 
-**Activity** lists only works with IPFS jobs. Use it to pause, resume, retry, or remove an entry. **Files** lists local files, directories and independent pins. Inspect JSON, copy CIDs or save a file to Downloads. **Expand HTML** enlarges a running preview without restarting it. Escape restores the preview, then returns to the file details on the next press. **Pin…** in Files also accepts a contract address for a manual import, including decimal token IDs and ranges. Manual imports have a review step.
+**Activity** shows collection scans, preservation counts and IPFS jobs. Use it to pause, resume, retry, or remove an entry. **Files** lists local files, directories and independent pins. Inspect JSON, copy CIDs or save a file to Downloads. **Expand HTML** enlarges a running preview without restarting it. Escape restores the preview, then returns to the file details on the next press. **Pin…** in Files also accepts a contract address for a manual import, including decimal token IDs and ranges. Manual imports have a review step.
 
 Archivist runs its own local Kubo node. Under **Settings → IPFS nodes → Add node**, connect additional local or remote nodes to keep more copies of your pins. Remote connections require HTTPS. You can use a bearer token, Basic Auth or a custom API key. Archivist saves node credentials in the system keychain. See [Connect a Kubo node](docs/nodes.md) for private networks, access permissions and troubleshooting.
 

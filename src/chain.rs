@@ -38,9 +38,9 @@ pub fn ids(input: &str) -> Result<Vec<String>> {
         } else {
             a
         };
+        ensure!(a <= b, "Start the range with the smaller token ID.");
         ensure!(
             halves.next().is_none()
-                && a <= b
                 && b - a < U256::from(100000)
                 && result.len() + (b - a).as_usize() < 100000,
             "Check the range. Select up to 100,000 tokens at once."
@@ -249,6 +249,11 @@ impl Chain {
         let account = self.word(&format!("0x{resolver:040x}"), "addr(bytes32)", &h)?;
         ensure!(!account.is_zero(), "No Ethereum address");
         Ok(format!("0x{account:040x}"))
+    }
+    pub fn supply(&self, addr: &str) -> Option<String> {
+        self.word(addr, "totalSupply()", "")
+            .ok()
+            .map(|v| v.to_string())
     }
     pub fn detect(&self, addr: &str) -> Result<Option<(String, bool)>> {
         if addr.eq_ignore_ascii_case(ENS_REGISTRAR) {
@@ -1376,6 +1381,123 @@ mod tests {
             "https://example.org/fixed.png"
         );
         assert_eq!(rt.state.lib.items[2].work.issue, Work::WAITING_IPFS);
+    }
+
+    #[test]
+    fn contract_form_reviews_only_requested_tokens_and_sync_catches_up() {
+        use crate::{
+            app::Panel,
+            library::{Library, Store},
+            tests::library_ui,
+        };
+        let encode = |v: &str| {
+            json!(format!(
+                "0x{}",
+                hex::encode(ethabi::encode(&[ethabi::Token::String(v.into())]))
+            ))
+        };
+        let rpc = mock_rpc(move |req| match req["method"].as_str().unwrap() {
+            "eth_chainId" => json!("0x1"),
+            "eth_getCode" => json!("0x63c87b56dd"),
+            "eth_call" => {
+                let data = req["params"][0]["data"].as_str().unwrap();
+                match &data[..10] {
+                    "0x01ffc9a7" => json!(format!("0x{:064x}", 0)),
+                    "0x06fdde03" => encode("Samples"),
+                    "0x18160ddd" => json!(format!("0x{:064x}", 2)),
+                    "0x4f6ccce7" => json!(format!(
+                        "0x{:064x}",
+                        if data.ends_with('0') { 42 } else { 43 }
+                    )),
+                    "0xc87b56dd" => {
+                        encode(r#"data:application/json,{"image":"https://example.org/art.png"}"#)
+                    }
+                    _ => panic!("Unexpected call {data}"),
+                }
+            }
+            _ => panic!("Unexpected request {req}"),
+        });
+        let db = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let mut rt = library_ui(db, Library::default());
+        rt.set_system_reduced_motion(true);
+        let wait = |rt: &mut rune::Runtime<crate::app::State>| {
+            let start = std::time::Instant::now();
+            while rt.state.scan.is_some() || rt.state.pins.running.is_some() {
+                assert!(start.elapsed().as_secs() < 10, "{}", rt.state.notice);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                rt.frame(0.);
+            }
+            rt.frame(0.);
+        };
+        rt.update(|s, _| {
+            s.node = Some(Node::local(String::new()));
+            s.lib.settings.rpc = rpc.url.clone();
+            s.input = rune::TextEdit::new(CONTRACT);
+            s.ids = rune::TextEdit::new("42");
+            s.panel = Panel::Contract;
+            s.lookup();
+        });
+        wait(&mut rt);
+        assert_eq!(rt.state.review.rows.len(), 1, "{}", rt.state.notice);
+        rt.click("import");
+        assert!(rt.state.lib.manual[CONTRACT].sync.is_none());
+        rt.update(|s, _| {
+            s.panel = Panel::Contract;
+            s.ids.clear();
+            s.lookup()
+        });
+        wait(&mut rt);
+        assert_eq!(rt.state.panel, Panel::ConfirmSync);
+        assert_eq!(rt.state.pins.supply.as_deref(), Some("2"));
+        assert_eq!(rt.state.lib.items.len(), 1);
+        rt.update(|s, _| {
+            let node = s.node.take().unwrap();
+            s.confirm_sync();
+            let src = s.scope.clone().unwrap();
+            s.run_collection(src, node.clone(), rpc, jiff::Timestamp::now().as_second());
+            s.node = Some(node);
+        });
+        wait(&mut rt);
+        let sync = rt.state.lib.manual[CONTRACT].sync.as_ref().unwrap();
+        assert!(sync.error.is_empty(), "{}", sync.error);
+        assert_eq!(sync.discovered.len(), 2);
+        assert_eq!(rt.state.gallery().len(), 2);
+        assert_eq!(rt.state.lib.items.len(), 2);
+        assert!(
+            rt.state
+                .lib
+                .items
+                .iter()
+                .all(|e| !e.work.media().is_empty())
+        );
+        let checked = sync.checked_at;
+        let wrong_chain = mock_rpc(|_| json!("0x2"));
+        rt.update(|s, _| {
+            s.run_collection(
+                s.scope.clone().unwrap(),
+                s.node.clone().unwrap(),
+                wrong_chain,
+                jiff::Timestamp::now().as_second(),
+            );
+        });
+        wait(&mut rt);
+        let sync = rt.state.lib.manual[CONTRACT].sync.as_ref().unwrap();
+        assert_eq!(sync.checked_at, checked);
+        assert!(!sync.error.is_empty());
+        assert!(rt.presented(&format!("retry-{CONTRACT}")).is_some());
+        assert_eq!(rt.state.lib.items.len(), 2);
+        rt.click(&format!("toggle-{CONTRACT}"));
+        assert!(rt.state.lib.manual[CONTRACT].sync.as_ref().unwrap().paused);
+        rt.click(&format!("manage-{CONTRACT}"));
+        rt.click("unpin-all");
+        rt.click("confirm");
+        assert_eq!(rt.state.lib.items.len(), 1);
+        assert_eq!(rt.state.lib.items[0].work.key(), format!("{CONTRACT}:42"));
+        rt.update(|s, _| s.refresh(s.lib.sources[0].clone()));
+        wait(&mut rt);
+        assert_eq!(rt.state.review.rows.len(), 1);
+        assert_eq!(rt.state.review.rows[0].key(), format!("{CONTRACT}:42"));
+        assert!(rt.state.lib.manual[CONTRACT].sync.is_none());
     }
 
     fn mock_rpc(handler: impl Fn(Value) -> Value + Send + 'static) -> Chain {

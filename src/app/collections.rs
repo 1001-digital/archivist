@@ -214,6 +214,7 @@ impl State {
                 window.close()
             }
             self.pop_idx = None;
+            self.pins.reset(&contract);
             self.lib.remove_collection(&contract);
         } else {
             self.lib

@@ -343,6 +343,8 @@ fn field(
 ) -> El {
     let account = key == "owner" || key == "address" && s.panel == Panel::Account;
     let title = match key {
+        "address" if s.panel == Panel::Contract => "Contract address",
+        "token-ids" if s.panel == Panel::Contract => "Token IDs (optional)",
         "address" if !account => "IPFS or Ethereum",
         "owner" | "address" => "Ethereum address or ENS name",
         "search-input" => "Search term",
@@ -514,14 +516,7 @@ fn header(s: &State, p: Style, w: f32, insets: ChromeInsets) -> El {
                     "Search library",
                     open(Panel::Search),
                 ))
-                .child(glyph(
-                    s,
-                    p,
-                    "plus",
-                    "add-account",
-                    "Add account",
-                    open(Panel::Account),
-                ))
+                .child(glyph(s, p, "plus", "add-account", "Add", open(Panel::Add)))
                 .child(updates::settings_button(s, p)),
         )
 }
@@ -1110,7 +1105,7 @@ fn activity(s: &State, p: Style, width: f32) -> (El, String) {
             s,
             p,
             "refresh-sources",
-            "Accounts & collections",
+            "Manage sources",
             open(Panel::Sources),
         ))
         .child(
@@ -1151,6 +1146,8 @@ fn activity(s: &State, p: Style, width: f32) -> (El, String) {
         );
     }
     let term = s.query.text.to_lowercase();
+    let (list_with_sync, has_sync) = dialogs::pins::activity(s, p, list, &term, width - 2. * pad);
+    list = list_with_sync;
     let jobs: Vec<_> = s
         .lib
         .items
@@ -1168,7 +1165,7 @@ fn activity(s: &State, p: Style, width: f32) -> (El, String) {
     let total = jobs.len();
     let done = jobs.iter().filter(|(_, e)| s.snap.ready(&e.work)).count();
     let page = s.jobs_page.min(total.saturating_sub(1) / 100);
-    if total == 0 {
+    if total == 0 && !has_sync {
         let (title, details) = if term.is_empty() {
             (
                 "No activity yet",

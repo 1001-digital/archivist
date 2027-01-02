@@ -1153,3 +1153,110 @@ fn account_switcher_marks_the_current_row_and_keeps_refresh_separate() {
     rt.click("sources");
     checked(&rt, "all-accounts");
 }
+
+#[test]
+fn add_menu_validates_tokens_and_switches_sources() {
+    let mut rt = app();
+    rt.set_system_reduced_motion(true);
+    rt.click("add-account");
+    assert_eq!(rt.state.panel, Panel::Add);
+    rt.click("add-art");
+    assert_eq!(rt.state.panel, Panel::Contract);
+    rt.update(|s, _| {
+        s.input = TextEdit::new(format!("0x{:040x}", 1));
+        s.ids = TextEdit::new("12-2");
+    });
+    rt.frame(0.);
+    rt.click("confirm");
+    assert_eq!(rt.state.field_error.as_ref().unwrap().0, "token-ids");
+    rt.click("cancel");
+    rt.click("add-ipfs");
+    assert_eq!(rt.state.panel, Panel::Pin);
+    rt.click("close");
+    rt.click("add-account");
+    rt.click("add-wallet");
+    assert_eq!(rt.state.panel, Panel::Account);
+    rt.click("close");
+    rt.update(|s, _| {
+        let first = &s.lib.items[0].work;
+        s.review.source = Some(Source {
+            address: first.contract().into(),
+            title: first.collection.clone(),
+            account: false,
+            multi: false,
+        });
+        s.review.rows.push(first.clone());
+        s.review.selected.insert(0);
+        s.accept();
+    });
+    rt.frame(0.);
+    rt.click("sources");
+    rt.click("all-pinned");
+    assert_eq!(rt.state.gallery().len(), 1);
+    rt.click("sources");
+    rt.click("source-0");
+    assert_eq!(rt.state.gallery().len(), 1);
+    rt.click("sources");
+    rt.click("refresh-0");
+    assert!(rt.presented("upgrade").is_some());
+    rt.click("unpin-42");
+    rt.click("confirm");
+    assert!(rt.state.lib.manual.is_empty());
+    assert_eq!(rt.state.gallery().len(), 5);
+}
+
+#[test]
+fn pin_dialogs_fit_minimum_window_and_large_text() {
+    let mut rt = app();
+    rt.set_viewport((720., 580.), 2.);
+    rt.set_system_reduced_motion(true);
+    rt.update(|s, _| {
+        let address = s.lib.items[0].work.contract().to_owned();
+        let src = Source {
+            address: address.clone(),
+            title: "Orbit".into(),
+            account: false,
+            multi: false,
+        };
+        s.scope = Some(src.clone());
+        s.lib.sources.push(src);
+        let pins = s.lib.manual.entry(address.clone()).or_default();
+        pins.ids.insert("42".into());
+        pins.sync = Some(Default::default());
+        s.manage_pins(&address);
+        s.tab = Tab::Activity;
+    });
+    let address = rt.state.action_contract.clone();
+    rt.frame(0.);
+    rt.click("manage-toggle");
+    assert!(rt.state.lib.manual[&address].sync.as_ref().unwrap().paused);
+    rt.click("manage-toggle");
+    assert!(!rt.state.lib.manual[&address].sync.as_ref().unwrap().paused);
+    for scale in [1., 2.] {
+        rt.set_system_text_scale(scale);
+        for panel in [
+            Panel::None,
+            Panel::Add,
+            Panel::Contract,
+            Panel::ConfirmSync,
+            Panel::Sources,
+            Panel::ManagePins,
+            Panel::Unpin,
+        ] {
+            rt.update(move |s, _| s.panel = panel);
+            rt.frame(0.);
+            assert!(
+                rt.overflow_warnings().is_empty(),
+                "{panel:?} {scale} {:?}",
+                rt.overflow_warnings()
+            );
+            if panel != Panel::None {
+                let [x, y, w, h] = rt.presented("dialog").unwrap().0;
+                assert!(
+                    x >= 0. && y >= 0. && x + w <= 720.1 && y + h <= 580.1,
+                    "{panel:?} {x} {y} {w} {h}"
+                );
+            }
+        }
+    }
+}

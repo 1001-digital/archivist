@@ -2,6 +2,7 @@ mod collections;
 mod connection_changes;
 pub mod files;
 pub mod nodes;
+mod pins;
 mod refresh;
 mod retries;
 use crate::{
@@ -38,6 +39,11 @@ pub enum Tab {
 }
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Panel {
+    Add,
+    Contract,
+    ConfirmSync,
+    ManagePins,
+    Unpin,
     None,
     Search,
     Pin,
@@ -110,6 +116,7 @@ impl Review {
     }
 }
 pub struct State {
+    pub pins: pins::PinState,
     pub updates: crate::updates::Updates,
     pub exports: usize,
     pub still: bool,
@@ -207,6 +214,7 @@ impl State {
         let key_value = std::env::var("EVMNOW_API_KEY").unwrap_or_default();
         Self {
             updates: Default::default(),
+            pins: Default::default(),
             exports: 0,
             field_error: None,
             sort_menu: Default::default(),
@@ -336,6 +344,9 @@ impl State {
                         }
                         engine.local = process.as_ref().unwrap().node.clone();
                     }
+                    if !offline {
+                        h.update(|s, _| s.check_collections());
+                    }
                     let library = engine.db.load()?;
                     if let Err(e) = engine.reconcile(&library, generation, |snap| {
                         let snap = snap.clone();
@@ -365,6 +376,7 @@ impl State {
         }))
     }
     pub fn stop(&mut self) {
+        self.pins.cancel();
         self.cancel_scan();
         self.revision.store(u64::MAX, Ordering::Release);
         self.snap.sessions.clear();
@@ -554,7 +566,10 @@ impl State {
         }
         self.field_error = None;
         self.sort_menu.close();
-        if p == Panel::Pin && self.importing || p == Panel::Account && self.scan.is_some() {
+        if p == Panel::Contract && self.scan.is_some()
+            || p == Panel::Pin && self.importing
+            || p == Panel::Account && self.scan.is_some()
+        {
             self.notice = "Finish or stop the current scan first.".into();
             return;
         }
@@ -573,7 +588,7 @@ impl State {
         self.panel = p;
         self.notice.clear();
         match p {
-            Panel::Pin | Panel::Account => {
+            Panel::Contract | Panel::Pin | Panel::Account => {
                 if p == Panel::Pin {
                     self.opening_folder = None;
                 }
@@ -614,7 +629,7 @@ impl State {
         self.new_pin_request();
         self.field_error = None;
         self.sort_menu.close();
-        if self.panel == Panel::Pin {
+        if matches!(self.panel, Panel::Pin | Panel::Contract) {
             self.local_pin = None;
             self.cancel_scan()
         }
@@ -653,7 +668,7 @@ impl State {
             if self.panel == Panel::UpdateConsent {
                 self.set_auto_updates(false);
             }
-            if self.panel == Panel::Pin {
+            if matches!(self.panel, Panel::Pin | Panel::Contract) {
                 self.new_pin_request();
                 self.local_pin = None;
                 self.cancel_scan()
@@ -741,6 +756,28 @@ impl State {
         self.new_pin_request();
         self.field_error = None;
         let s = self.input.text.trim().to_owned();
+        let artwork = self.panel == Panel::Contract;
+        let selected = !self.ids.text.trim().is_empty();
+        if artwork {
+            if !chain::address(&s) {
+                self.field_error = Some((
+                    "address",
+                    "Enter a 42-character Ethereum contract address.".into(),
+                ));
+                return;
+            }
+            if self.lib.removed.contains_key(&s.to_ascii_lowercase()) {
+                self.field_error = Some((
+                    "address",
+                    "Allow this collection under Manage before adding it.".into(),
+                ));
+                return;
+            }
+            if selected && let Err(e) = chain::ids(&self.ids.text) {
+                self.field_error = Some(("token-ids", e.to_string()));
+                return;
+            }
+        }
         if s.is_empty() {
             self.field_error = Some((
                 "address",
@@ -761,6 +798,7 @@ impl State {
         let h = self.h.clone();
         let c = self.chain();
         thread::spawn(move || {
+            let mut supply = None;
             let res = (|| -> Result<(Option<File>, Option<Source>)> {
                 if let Some(path) = kubo::path(&s) {
                     return Ok((Some(node.stat(&path)?), None));
@@ -785,6 +823,15 @@ impl State {
                         multi: false,
                     },
                 };
+                if artwork {
+                    ensure!(
+                        !source.account,
+                        "This address does not identify an ERC-721 or ERC-1155 collection."
+                    );
+                    if !selected {
+                        supply = c.supply(&source.address)
+                    }
+                }
                 Ok((None, Some(source)))
             })();
             h.update(move |s, _| {
@@ -795,7 +842,16 @@ impl State {
                 s.progress.clear();
                 match res {
                     Ok((f, src)) => {
+                        s.pins.supply = supply;
                         s.scope = src;
+                        if artwork && let Some(src) = s.scope.clone() {
+                            if selected {
+                                s.scan(src, true)
+                            } else {
+                                s.panel = Panel::ConfirmSync
+                            }
+                            return;
+                        }
                         s.file_text = None;
                         s.file_message.clear();
                         s.file = f;
@@ -944,7 +1000,8 @@ impl State {
                         let name = groups.get(&t.contract).unwrap_or(&t.contract);
                         match result {
                             Ok(w) => {
-                                if known.contains(&(w.key(), w.fingerprint.clone())) {
+                                if src.account && known.contains(&(w.key(), w.fingerprint.clone()))
+                                {
                                     r.old += 1;
                                     continue;
                                 }
@@ -985,12 +1042,26 @@ impl State {
     }
     pub fn accept(&mut self) {
         let r = std::mem::take(&mut self.review);
-        let works = r
+        let works: Vec<Work> = r
             .selected
             .iter()
             .filter_map(|i| r.rows.get(*i).cloned())
             .collect();
         self.jobs_page = 0;
+        if let Some(src) = r.source.as_ref().filter(|src| !src.account) {
+            if self.lib.removed.contains_key(&src.address) || works.is_empty() {
+                self.review = r;
+                self.notice =
+                    "Allow this collection under Manage and select at least one work.".into();
+                return;
+            }
+            let pins = self.lib.manual_for(&src.address);
+            pins.ids.extend(
+                works
+                    .iter()
+                    .filter_map(|w| w.token.as_ref().map(|t| t.id.clone())),
+            );
+        }
         self.lib.add(works, r.source, r.owned);
         self.select_account(String::new());
     }
@@ -1384,12 +1455,7 @@ impl State {
                         .broken_reason
                         .as_deref()
                         .is_none_or(|reason| w.issue_text() == reason)
-                    && (self.lib.active_account.is_empty()
-                        || self
-                            .lib
-                            .accounts
-                            .get(&self.lib.active_account)
-                            .is_some_and(|set| set.contains(&w.key())))
+                    && self.lib.in_source(w)
                     && (term.is_empty()
                         || format!("{} {} {}", w.title, w.collection, w.key())
                             .to_lowercase()
@@ -1480,7 +1546,36 @@ impl State {
                         .map(|e| e.work.image.clone()),
                 );
             }
-            Tab::Activity | Tab::Stats => {}
+            Tab::Activity => {
+                let mut covers = HashSet::new();
+                for e in self.lib.items.iter().rev() {
+                    let w = &e.work;
+                    if !w.preview().is_empty()
+                        && self.lib.manual.contains_key(w.contract())
+                        && covers.insert(w.contract())
+                    {
+                        keys.push(w.preview().to_owned());
+                    }
+                }
+            }
+            Tab::Stats => {}
+        }
+        if self.panel == Panel::ManagePins
+            && let Some(pins) = self.lib.manual.get(&self.action_contract)
+        {
+            let ids: HashSet<_> = pins.ids.iter().skip(50 * self.pins.page).take(50).collect();
+            keys.extend(
+                self.lib
+                    .items
+                    .iter()
+                    .rev()
+                    .filter(|e| {
+                        e.work.token.as_ref().is_some_and(|t| {
+                            t.contract == self.action_contract && ids.contains(&t.id)
+                        })
+                    })
+                    .map(|e| e.work.preview().to_owned()),
+            );
         }
         if self.images.len() > 180 {
             self.images.retain(|k, _| keys.contains(k))

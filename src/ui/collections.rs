@@ -91,19 +91,29 @@ pub(super) fn accounts(s: &State, p: Style) -> El {
             .min_w(0.)
             .shrink();
     }
-    let name = account.map_or_else(|| "All accounts".into(), |src| short(&src.title));
+    let name = if s.lib.active_account == crate::library::PINNED {
+        "All pinned artworks".into()
+    } else if let Some(addr) = s.lib.active_account.strip_prefix("pin:") {
+        s.lib
+            .sources
+            .iter()
+            .find(|src| !src.account && src.address == addr)
+            .map_or_else(|| short(addr), |src| short(&src.title))
+    } else {
+        account.map_or_else(|| "All sources".into(), |src| short(&src.title))
+    };
     let mut r = row().center_y().gap(8.).min_w(0.).shrink().child(
         press(
             p,
             "sources",
-            format!("Choose account · {name}"),
+            format!("Choose source · {name}"),
             open(Panel::Sources),
         )
         .min_h(34.)
         .shrink()
         .min_w(0.)
         .gap(8.)
-        .help("Switch accounts and collections")
+        .help("Switch wallets and pinned artwork")
         .child(
             p.label(&name, 16., 600., p.fg)
                 .truncate()
@@ -228,7 +238,7 @@ pub(super) fn grid(s: &State, p: Style, width: f32) -> (El, String) {
                     } else if hidden != 0 {
                         navigation(s, p, "restore", "Manage collections", open(Panel::Filter))
                     } else {
-                        navigation(s, p, "choose", "Choose account", open(Panel::Sources))
+                        navigation(s, p, "choose", "Choose source", open(Panel::Sources))
                     }),
             ),
             summary,

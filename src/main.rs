@@ -138,6 +138,24 @@ fn profile_dir() -> PathBuf {
                 .to_owned()
         })
 }
+fn sample_pins(s: &mut State) {
+    s.sample();
+    let address = format!("0x{:040x}", 1);
+    let src = library::Source {
+        title: "Orbit".into(),
+        address: address.clone(),
+        account: false,
+        multi: false,
+    };
+    s.scope = Some(src.clone());
+    s.pins.supply = Some("500".into());
+    s.lib.sources.push(src);
+    let pins = s.lib.manual.entry(address).or_default();
+    pins.ids.insert("42".into());
+    let sync = pins.sync.get_or_insert_with(Default::default);
+    sync.discovered.insert("42".into());
+    sync.checked_at = jiff::Timestamp::now().as_second();
+}
 #[cfg(feature = "snapshots")]
 fn sample_sync(s: &mut State, stage: app::SyncStage, background: bool) {
     if !matches!(stage, app::SyncStage::Finding) {
@@ -384,6 +402,44 @@ fn main() -> anyhow::Result<()> {
                 ("files", |s| {
                     s.sample();
                     s.tab = Tab::Files
+                }),
+                ("add-art", |s| {
+                    s.sample();
+                    s.panel = Panel::Add
+                }),
+                ("pin-review", |s| {
+                    sample_pins(s);
+                    let src = s.scope.clone().unwrap();
+                    s.review.source = Some(src.clone());
+                    for e in s.lib.items.iter().take(3) {
+                        let mut w = e.work.clone();
+                        w.token.as_mut().unwrap().contract = src.address.clone();
+                        w.collection = src.title.clone();
+                        s.review.selected.insert(s.review.rows.len());
+                        s.review.rows.push(w);
+                    }
+                    s.panel = Panel::Review;
+                }),
+                ("pin-contract", |s| {
+                    s.sample();
+                    s.panel = Panel::Contract;
+                    s.input = rune::TextEdit::new("0x0000000000000000000000000000000000000001")
+                }),
+                ("pin-sources", |s| {
+                    sample_pins(s);
+                    s.panel = Panel::Sources
+                }),
+                ("pin-confirm", |s| {
+                    sample_pins(s);
+                    s.panel = Panel::ConfirmSync
+                }),
+                ("pin-activity", |s| {
+                    sample_pins(s);
+                    s.tab = Tab::Activity
+                }),
+                ("pin-manage", |s| {
+                    sample_pins(s);
+                    s.manage_pins(&format!("0x{:040x}", 1))
                 }),
                 ("pin", |s| {
                     s.tab = Tab::Files;
