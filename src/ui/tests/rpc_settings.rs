@@ -36,9 +36,9 @@ fn assert_rpc_editor(rt: &mut Runtime<State>) {
     );
 }
 
-fn answer_chain_id(listener: TcpListener) -> anyhow::Result<()> {
+fn receive_chain_id(listener: &TcpListener) -> anyhow::Result<std::net::TcpStream> {
     let start = Instant::now();
-    let mut socket = loop {
+    let socket = loop {
         match listener.accept() {
             Ok((socket, _)) => break socket,
             Err(e)
@@ -69,14 +69,7 @@ fn answer_chain_id(listener: TcpListener) -> anyhow::Result<()> {
     reader.read_exact(&mut body)?;
     let request: serde_json::Value = serde_json::from_slice(&body)?;
     assert_eq!(request["method"], "eth_chainId");
-    // Stop at the mainnet check, before any account discovery or IPFS reads.
-    let reply = r#"{"jsonrpc":"2.0","id":1,"result":"0x2"}"#;
-    write!(
-        socket,
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-        reply.len()
-    )?;
-    Ok(())
+    Ok(socket)
 }
 
 #[test]
@@ -110,7 +103,22 @@ fn first_browse_uses_the_rpc_saved_from_welcome() -> anyhow::Result<()> {
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
     rt.click("browse");
     assert!(rt.state.initial_sync_visible());
-    answer_chain_id(listener)?;
+    let mut socket = receive_chain_id(&listener)?;
+    rt.frame(1.);
+    assert!(rt.presented("initial-sync").is_some());
+    rt.click("skip-sync");
+    assert!(rt.presented("show-sync").is_some());
+    rt.click("show-sync");
+    assert!(rt.presented("initial-sync").is_some());
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+
+    // Stop at the mainnet check, before any account discovery or IPFS reads.
+    let reply = r#"{"jsonrpc":"2.0","id":1,"result":"0x2"}"#;
+    write!(
+        socket,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+        reply.len()
+    )?;
     let start = Instant::now();
     while rt.state.importing {
         assert!(
@@ -123,6 +131,8 @@ fn first_browse_uses_the_rpc_saved_from_welcome() -> anyhow::Result<()> {
     }
     assert_eq!(rt.state.notice, "Choose an Ethereum mainnet RPC endpoint");
     assert!(rt.presented("welcome").is_some());
+    assert!(rt.presented("notice").is_some());
+    assert_eq!(rt.state.input.text, ADDRESS);
     Ok(())
 }
 
@@ -186,4 +196,42 @@ fn rpc_shortcuts_are_reachable_at_minimum_size_and_keep_sync_running() {
     assert!(rt.state.initial_sync_visible() && rt.state.importing);
     assert!(Arc::ptr_eq(&stop, rt.state.scan.as_ref().unwrap()));
     assert!(!stop.load(Ordering::Acquire));
+}
+
+#[test]
+fn initial_sync_recovers_from_a_stalled_first_rpc() -> anyhow::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let endpoint = format!("http://{}/fixture-secret", listener.local_addr()?);
+    let mut rt = welcome();
+    rt.update(|s, _| {
+        s.node = Some(crate::kubo::Node::local(String::new()));
+        s.lib.settings.rpc = endpoint;
+        s.input = rune::TextEdit::new("studio.eth");
+    });
+    rt.frame(0.);
+    rt.click("browse");
+    let _stalled = receive_chain_id(&listener)?;
+    let start = Instant::now();
+    while rt.state.importing {
+        assert!(rt.presented("initial-sync").is_some());
+        assert!(start.elapsed() < Duration::from_secs(12));
+        std::thread::sleep(Duration::from_millis(100));
+        rt.frame(0.);
+    }
+    assert!(start.elapsed() >= Duration::from_secs(7));
+    assert!(rt.presented("welcome").is_some());
+    assert!(rt.presented("notice").is_some());
+    assert_eq!(
+        rt.state.notice,
+        "Ethereum RPC timed out. Check your connection or RPC settings."
+    );
+    assert_eq!(rt.state.input.text, "studio.eth");
+    rt.click("browse");
+    let _retry = receive_chain_id(&listener)?;
+    assert!(rt.presented("initial-sync").is_some());
+    rt.click("skip-sync");
+    rt.click("stop");
+    assert!(!rt.state.importing);
+    Ok(())
 }

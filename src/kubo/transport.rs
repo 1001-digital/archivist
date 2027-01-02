@@ -1,4 +1,4 @@
-use super::client;
+use crate::http;
 use anyhow::{Result, anyhow, bail, ensure};
 use serde_json::Value;
 use std::{io::Read, sync::Weak, time::Duration};
@@ -72,7 +72,7 @@ impl Node {
             url,
             auth: None,
             session: None,
-            agent: client(30),
+            agent: http::direct_client(Duration::from_secs(30)),
         }
     }
 
@@ -105,9 +105,7 @@ impl Node {
     pub fn with_test_ca(mut self, pem: &[u8]) -> Result<Self> {
         use ureq::tls::{Certificate, RootCerts, TlsConfig};
         let roots = RootCerts::new_with_certs(&[Certificate::from_pem(pem)?]);
-        self.agent = ureq::Agent::config_builder()
-            .proxy(None)
-            .max_redirects(0)
+        self.agent = http::direct(Duration::from_secs(30))
             .tls_config(TlsConfig::builder().root_certs(roots).build())
             .build()
             .into();

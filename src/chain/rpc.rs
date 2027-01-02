@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+const RPC_TIMEOUT: &str = "Ethereum RPC timed out. Check your connection or RPC settings.";
 const SHARED_RPC: &str = "https://archivist.1001.digital/evm/rpc";
 const PUBLIC_RPC: &str = "https://ethereum-rpc.publicnode.com";
 
@@ -49,16 +50,20 @@ impl Chain {
             } else {
                 &self.url
             };
-            let mut res = match self
-                .agent
-                .post(url)
-                .config()
-                .http_status_as_error(false)
-                .build()
-                .send_json(&request)
-            {
+            let mut config = self.agent.post(url).config().http_status_as_error(false);
+            // The first probe only returns a chain ID. Don't wait for two full
+            // metadata deadlines if both the relay and its fallback stall.
+            if method == "eth_chainId" {
+                config = config.timeout_global(Some(Duration::from_secs(8)));
+            }
+            let mut res = match config.build().send_json(&request) {
                 Ok(res) => res,
-                Err(ureq::Error::Timeout(_)) if method == "eth_getLogs" => bail!(RpcError::Range),
+                // Smaller log ranges cannot fix DNS or connection failures.
+                Err(ureq::Error::Timeout(ureq::Timeout::Global | ureq::Timeout::RecvResponse))
+                    if method == "eth_getLogs" =>
+                {
+                    bail!(RpcError::Range)
+                }
                 Err(
                     ureq::Error::Io(_)
                     | ureq::Error::Timeout(_)
@@ -70,6 +75,7 @@ impl Chain {
                     self.using_public_rpc.store(true, Ordering::Relaxed);
                     continue;
                 }
+                Err(ureq::Error::Timeout(_)) => bail!(RpcError::Provider(RPC_TIMEOUT.into())),
                 Err(_) => bail!(RpcError::Provider(
                     "Ethereum RPC request failed. Check Settings.".into()
                 )),
@@ -88,6 +94,14 @@ impl Chain {
                 .with_config()
                 .limit(32 << 20)
                 .read_json::<Value>();
+            // A relay can send headers and then stall before returning the result.
+            if status == 200 && matches!(v, Err(ureq::Error::Timeout(_))) {
+                if shared {
+                    self.using_public_rpc.store(true, Ordering::Relaxed);
+                    continue;
+                }
+                bail!(RpcError::Provider(RPC_TIMEOUT.into()));
+            }
             let error = v.as_ref().ok().and_then(|v| v.get("error"));
             let message = error
                 .and_then(|e| e["message"].as_str())

@@ -16,14 +16,6 @@ use std::{
 };
 use url::Url;
 
-pub fn client(seconds: u64) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(seconds)))
-        .build()
-        .into()
-}
 /// Accept immutable IPFS addresses only. Never fetch the host of a pasted gateway URL.
 pub fn path(input: &str) -> Option<String> {
     let s = input.trim();

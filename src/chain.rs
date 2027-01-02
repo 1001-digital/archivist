@@ -197,7 +197,7 @@ impl Chain {
             url: url.trim().to_owned(),
             api: api.trim().to_owned(),
             using_public_rpc: AtomicBool::new(false),
-            agent: kubo::client(35),
+            agent: crate::http::direct_client(Duration::from_secs(35)),
             archive: None,
             use_index: true,
             indexed_names: Default::default(),
@@ -1534,7 +1534,7 @@ mod tests {
 
     #[test]
     fn unavailable_shared_rpc_switches_for_the_rest_of_the_lookup() {
-        for failure in [401, 403, 404, 502, 503, 504, 0] {
+        for failure in [401, 403, 404, 502, 503, 504, 0, 1] {
             let chain = routed_chain("", "personal", move |n, req| {
                 assert!(!req.headers().contains_key("x-api-key"));
                 let uri = req.uri().to_string();
@@ -1545,10 +1545,11 @@ mod tests {
                 }
                 if n == 0 {
                     assert_eq!(uri, "https://archivist.1001.digital/evm/rpc");
-                    if failure == 0 {
-                        return Err(ureq::Error::HostNotFound);
-                    }
-                    return Ok((failure, Value::Null));
+                    return match failure {
+                        0 => Err(ureq::Error::HostNotFound),
+                        1 => Err(ureq::Error::Timeout(ureq::Timeout::Global)),
+                        status => Ok((status, Value::Null)),
+                    };
                 }
                 assert_eq!(uri, "https://ethereum-rpc.publicnode.com/");
                 Ok((200, json!({"result":"0x1"})))
@@ -1557,6 +1558,45 @@ mod tests {
                 .rpc("eth_getCode", json!([CONTRACT, "latest"]))
                 .unwrap();
             chain.mainnet().unwrap();
+        }
+    }
+
+    #[test]
+    fn stalled_tls_handshake_uses_the_connection_deadline() {
+        // The listener completes TCP setup but never answers the TLS ClientHello.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}/private", listener.local_addr().unwrap());
+        let chain = Chain::new(url, String::new());
+        let start = Instant::now();
+        let err = chain.rpc("eth_getLogs", json!([{}])).unwrap_err();
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(matches!(err.downcast_ref(), Some(RpcError::Provider(_))));
+        assert!(err.to_string().contains("timed out"), "{err}");
+        assert!(!err.to_string().contains("private"));
+    }
+
+    #[test]
+    fn log_connection_timeouts_retry_the_same_range_on_the_public_fallback() {
+        for phase in [ureq::Timeout::Connect, ureq::Timeout::Resolve] {
+            let chain = routed_chain("", "", move |n, req| {
+                let uri = req.uri().to_string();
+                let rpc: Value = serde_json::from_reader(req.into_body().into_reader()).unwrap();
+                assert_eq!(rpc["params"], json!([{"fromBlock":"0x1","toBlock":"0xff"}]));
+                match n {
+                    0 => {
+                        assert_eq!(uri, "https://archivist.1001.digital/evm/rpc");
+                        Err(ureq::Error::Timeout(phase))
+                    }
+                    1 => {
+                        assert_eq!(uri, "https://ethereum-rpc.publicnode.com/");
+                        Ok((200, json!({"result":[]})))
+                    }
+                    _ => panic!("unexpected retry"),
+                }
+            });
+            chain
+                .rpc("eth_getLogs", json!([{"fromBlock":"0x1","toBlock":"0xff"}]))
+                .unwrap();
         }
     }
 

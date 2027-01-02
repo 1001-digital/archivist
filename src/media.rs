@@ -2,7 +2,7 @@
 use crate::kubo;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose};
-use std::{net::IpAddr, time::Duration};
+use std::net::IpAddr;
 use ureq::unversioned::{
     resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
     transport::{DefaultConnector, NextTimeout},
@@ -191,11 +191,7 @@ impl Resolver for PublicResolver {
 }
 
 pub fn download(uri: &str, limit: u64, seconds: u64) -> Result<(Vec<u8>, String)> {
-    let config = ureq::Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(seconds)))
-        .build();
+    let config = crate::http::direct(std::time::Duration::from_secs(seconds)).build();
     let agent = ureq::Agent::with_parts(config, DefaultConnector::default(), PublicResolver);
     let mut url = Url::parse(uri)?;
     for _ in 0..5 {
