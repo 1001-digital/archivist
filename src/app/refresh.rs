@@ -111,7 +111,7 @@ impl State {
             && self.lib.sources.is_empty()
             && self.lib.items.is_empty()
             && self.lib.removed.is_empty()
-            && self.snap.files.is_empty()
+            // The file cache includes Kubo’s hidden empty directory even on first launch.
             && self.snap.visible(&self.lib).is_empty()
         {
             // Choose the landing tab now. Once the user skips, leave their
@@ -523,6 +523,33 @@ mod tests {
             s.lib = account();
             s.begin_account("another.eth", false);
             assert!(s.initial_sync.is_none());
+        });
+    }
+
+    #[test]
+    fn initial_sync_starts_after_kubo_caches_its_empty_directory() {
+        let mut rt = empty_profile();
+        rt.update(|s, _| {
+            let cid = "QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn";
+            s.snap.pins.push([(cid.into(), String::new())].into());
+            s.snap.files.insert(
+                cid.into(),
+                File {
+                    cid: cid.into(),
+                    name: cid.into(),
+                    size: 0,
+                    dir: true,
+                    mime: None,
+                },
+            );
+            s.begin_account("studio.eth", false);
+            assert!(s.initial_sync_visible());
+            s.cancel_scan();
+
+            s.snap.pins[0].insert(cid.into(), "My folder".into());
+            s.begin_account("studio.eth", false);
+            assert!(s.initial_sync.is_none());
+            s.cancel_scan();
         });
     }
 
