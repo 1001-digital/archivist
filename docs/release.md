@@ -86,6 +86,10 @@ The other five files are `latest.json`, `NOTES.txt`, `archivist.pem`, `SHA256SUM
 
 ## Retry and recovery
 
+For stable tag pushes, the [runner retry workflow](../.github/workflows/retry-release.yml) can request up to three retries on the same release run. It retries only when every unsuccessful, non-skipped job has no assigned runner, no steps and GitHub’s explicit hosted runner allocation error. Successful packages and the update sequence are preserved. Manual reruns count toward the four-attempt limit.
+
+Check the retry workflow before rerunning a job yourself. A cancelled release, a job that started, a different failure or a missing annotation requires manual review. The retry job runs on Ubuntu using the default branch and has no access to signing environments.
+
 - Inspect the failed job and the release on GitHub first. For transient failures use [Re-run failed jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) on the same run while the seven-day transfer artifacts remain available. This preserves the sequence and completed signing jobs.
 - A matching draft can be reused. A partial or different draft fails byte comparison. Investigate any mismatch and resolve only the unpublished draft before retrying. Never move or recreate the signed tag.
 - A failed live check may follow a successful publication. If the tag is already latest, a publishing retry compares all assets and repeats verification without editing the release. Check the [Worker](website.md#check-public-downloads) for routing and key mismatches.
