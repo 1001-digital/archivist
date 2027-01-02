@@ -368,6 +368,11 @@ impl State {
                         h.update(move |s, _| {
                             if s.revision.load(Ordering::Acquire) == generation {
                                 s.snap = snap;
+                                // Only the issue changed. Restarting sync here would
+                                // repeatedly interrupt attempts on later paths.
+                                if s.snap.mark_failed_metadata(&mut s.lib) && s.persist(false) {
+                                    s.refresh_pending_player();
+                                }
                                 s.recover_pinned();
                                 s.load_thumbs()
                             }

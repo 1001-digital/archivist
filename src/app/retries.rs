@@ -139,8 +139,7 @@ impl State {
             match result {
                 Err(error) => old.issue = error.to_string(),
                 Ok(w) if w.issue == Work::WAITING_IPFS => {
-                    old.issue =
-                        "IPFS metadata could not be fetched within the time or size limit.".into();
+                    old.issue = Work::UNAVAILABLE_IPFS.into();
                     if old.fingerprint.is_empty() && old.paths != w.paths {
                         self.recovered.remove(&old.key());
                         old.paths = w.paths;

@@ -1325,3 +1325,66 @@ fn example_metadata_browse_from_start_screen() {
     assert_eq!(rt.state.filter, first);
     assert!(rt.presented("gallery-grid").is_some());
 }
+
+#[test]
+fn failed_ipfs_retry_survives_reload_and_allows_later_recovery() -> anyhow::Result<()> {
+    use crate::app::Stat;
+    let db = Store::open(std::path::Path::new(":memory:"))?;
+    let mut lib = db.load()?;
+    let mut waiting = Work::pending(
+        &TokenId {
+            contract: "art".into(),
+            id: "1".into(),
+            multi: false,
+        },
+        "Art",
+    );
+    waiting.paths.push("metadata".into());
+    waiting.issue = Work::WAITING_IPFS.into();
+    lib.add(vec![waiting.clone()], None, Default::default());
+    db.save(&lib)?;
+    let mut lib = db.load_existing()?;
+    let mut snap = Snapshot::default();
+    snap.errors.insert("metadata".into(), "timeout".into());
+    assert!(!snap.mark_failed_metadata(&mut lib));
+    snap.targets.push(Some(Node::local(String::new())));
+    snap.pins.push(Default::default());
+    lib.items[0].paused = true;
+    assert!(!snap.mark_failed_metadata(&mut lib));
+    lib.items[0].paused = false;
+    // A remote replication failure must not mask a successful local pin.
+    snap.files.insert(
+        "metadata".into(),
+        File {
+            cid: "local".into(),
+            name: "metadata".into(),
+            size: 12,
+            dir: false,
+            mime: None,
+        },
+    );
+    snap.pins[0].insert("local".into(), lib.tag.clone());
+    assert!(!snap.mark_failed_metadata(&mut lib));
+    snap.pins[0].clear();
+    assert!(Stat::classify(&lib.items[0].work) == Stat::Pending);
+    assert!(snap.mark_failed_metadata(&mut lib));
+    assert!(!snap.mark_failed_metadata(&mut lib));
+    db.save(&lib)?;
+    let mut lib = db.load_existing()?;
+    assert!(Stat::classify(&lib.items[0].work) == Stat::Broken);
+    lib.add(vec![waiting.clone()], None, Default::default());
+    assert_eq!(lib.items[0].work.issue, Work::UNAVAILABLE_IPFS);
+    waiting.paths[0] = "new".into();
+    lib.add(vec![waiting.clone()], None, Default::default());
+    assert!(!snap.mark_failed_metadata(&mut lib));
+    assert!(Stat::classify(&lib.items[0].work) == Stat::Pending);
+    lib.add(vec![waiting.clone()], None, Default::default());
+    assert!(Stat::classify(&lib.items[0].work) == Stat::Broken);
+    waiting.issue.clear();
+    waiting.image = "https://example.org/art.png".into();
+    waiting.fingerprint = "loaded".into();
+    lib.add(vec![waiting], None, Default::default());
+    assert_eq!(lib.items.len(), 1);
+    assert!(Stat::classify(&lib.items[0].work) == Stat::Web);
+    Ok(())
+}

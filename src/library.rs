@@ -165,6 +165,16 @@ impl Library {
                 // Discovery creates one card per token before fetching any artwork.
                 // Fill those cards in place. A failed refresh never covers a good version.
                 if previous.fingerprint.is_empty() {
+                    // A fresh timeout on the same path confirms the first failure.
+                    // Never reset a diagnosed failure to Pending on refresh.
+                    if work.issue == Work::WAITING_IPFS && previous.paths == work.paths {
+                        if previous.issue == Work::WAITING_IPFS {
+                            previous.issue = Work::UNAVAILABLE_IPFS.into();
+                        }
+                        if !previous.issue.is_empty() {
+                            continue;
+                        }
+                    }
                     if !work.fingerprint.is_empty()
                         || !work.paths.is_empty()
                         || !work.issue.is_empty() && previous.paths.is_empty()
@@ -349,6 +359,32 @@ impl Snapshot {
         }
         failure
     }
+    // Waiting records a failed initial read. A failed background lookup or
+    // local pin is the second attempt, including for works from older profiles.
+    pub fn mark_failed_metadata(&self, lib: &mut Library) -> bool {
+        if self.errors.is_empty() || !matches!(self.targets.first(), Some(Some(_))) {
+            return false;
+        }
+        let mut changed = false;
+        for entry in &mut lib.items {
+            let w = &mut entry.work;
+            if !entry.paused
+                && w.issue == Work::WAITING_IPFS
+                && w.fingerprint.is_empty()
+                && let Some(path) = w.paths.first()
+                && self.errors.contains_key(path)
+                && !self
+                    .files
+                    .get(path)
+                    .is_some_and(|f| self.pins[0].contains_key(&f.cid))
+            {
+                w.issue = Work::UNAVAILABLE_IPFS.into();
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub fn is_art(&self, work: &Work) -> bool {
         work.token.is_some()
             || self

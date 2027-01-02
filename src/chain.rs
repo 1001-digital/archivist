@@ -131,6 +131,7 @@ pub struct Work {
     pub fingerprint: String,
 }
 impl Work {
+    pub const UNAVAILABLE_IPFS: &'static str = "IPFS metadata unavailable.";
     pub const WAITING_IPFS: &'static str = "Waiting for IPFS metadata";
     pub fn issue_text(&self) -> &str {
         match self.issue.as_str() {
