@@ -1277,19 +1277,12 @@ mod tests {
     const ROOT: &str = "QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn";
     const CONTRACT: &str = "0x036721e5a769cc48b3189efbb9cce4471e8a48b1";
 
-    #[test]
-    fn unnamed_contract_uses_embedded_contract_metadata() {
-        let c = mock_http(|req| {
+    fn unnamed_contract(embedded_metadata: bool) -> Chain {
+        mock_http(move |req| {
             let result = match req["method"].as_str().unwrap() {
                 "eth_getCode" => json!("0x1234"),
                 "eth_call" => match req["params"][0]["data"].as_str().unwrap() {
-                    "0x06fdde03" => {
-                        return (
-                            200,
-                            json!({"jsonrpc":"2.0","id":1,"error":{"code":3,"message":"execution reverted"}}),
-                        );
-                    }
-                    "0xe8a3d485" => {
+                    "0xe8a3d485" if embedded_metadata => {
                         let data = base64::engine::general_purpose::STANDARD
                             .encode(r#"{"name":" Opepen "}"#);
                         let uri = format!("data:application/json;base64,{data}");
@@ -1298,13 +1291,40 @@ mod tests {
                             hex::encode(ethabi::encode(&[ethabi::Token::String(uri)]))
                         ))
                     }
+                    "0x06fdde03" | "0xe8a3d485" => {
+                        return (
+                            200,
+                            json!({"jsonrpc":"2.0","id":1,"error":{"code":3,"message":"execution reverted"}}),
+                        );
+                    }
                     x if x.starts_with("0x01ffc9a7") => json!(format!("0x{:064x}", 1)),
                     other => panic!("Unexpected call {other}"),
                 },
                 _ => panic!("Unexpected request {req}"),
             };
             (200, json!({"id":1,"jsonrpc":"2.0","result":result}))
-        });
+        })
+    }
+
+    #[test]
+    fn missing_both_naming_methods_falls_back_to_short_address() {
+        let c = unnamed_contract(false);
+        assert_eq!(
+            c.detect(CONTRACT).unwrap(),
+            Some(("0x036721…8a48b1".into(), true))
+        );
+        assert_eq!(c.collection_name(CONTRACT).unwrap(), None);
+        let token = TokenId {
+            contract: CONTRACT.into(),
+            id: "1".into(),
+            multi: true,
+        };
+        assert!(c.collection_names(&[token]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unnamed_contract_uses_embedded_contract_metadata() {
+        let c = unnamed_contract(true);
         assert_eq!(c.detect(CONTRACT).unwrap(), Some(("Opepen".into(), true)));
         let token = TokenId {
             contract: CONTRACT.into(),
