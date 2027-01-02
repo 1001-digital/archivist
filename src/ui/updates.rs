@@ -222,10 +222,27 @@ fn offer(s: &State, p: Style) -> El {
     }
     let action = if ready {
         let blocker = s.update_blocker();
-        if let Some(reason) = blocker {
+        let message = if let Some(reason) = blocker {
+            Some(("update-blocker", reason, p.warning))
+        } else if s.importing || s.scan.is_some() {
+            Some((
+                "update-sync",
+                "Restarting stops the current scan or import. You may need to run it again.",
+                p.warning,
+            ))
+        } else if !s.snap.pending.is_empty() || s.recovering {
+            Some((
+                "update-sync",
+                "Archivist will resume syncing saved artwork after the update.",
+                p.muted,
+            ))
+        } else {
+            None
+        };
+        if let Some((key, text, color)) = message {
             offer = offer.child(
-                p.label(reason, 13., 400., p.warning)
-                    .key("update-blocker")
+                p.label(text, 13., 400., color)
+                    .key(key)
                     .role("status")
                     .w_full()
                     .wrap(),

@@ -1,0 +1,3 @@
+Archivist 0.1.8
+
+Starting with this version, you can choose Restart and update while Archivist is syncing. After the update, Archivist resumes pinning saved artwork. If a scan or import is still running, Settings warns you that you may need to run it again.

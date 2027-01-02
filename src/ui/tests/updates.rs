@@ -80,22 +80,36 @@ fn update_offer_shows_notes_and_later_preserves_the_current_view() {
 }
 
 #[test]
-fn restart_waits_for_work_and_connection_edits_then_requires_a_new_click() {
+fn restart_allows_sync_but_waits_for_exports_and_connection_edits() {
     let mut rt = app();
     rt.update(|s, _| {
         s.updates.status = Status::Ready;
         s.updates.version = "1.2.0".into();
         s.lib.settings.rpc.clear();
         s.key_value.clear();
+        s.importing = true;
         s.scan = Some(Default::default());
         s.progress = "Checking ownership…".into();
     });
     rt.frame(0.);
     rt.click("settings");
+    assert!(!disabled(&rt, "update-restart"));
+    assert!(rt.presented("update-sync").is_some());
+    assert!(rt.presented("update-blocker").is_none());
+    rt.update(|s, _| {
+        s.cancel_scan();
+        s.snap.pending = "Pinning artwork".into();
+        s.recovering = true;
+    });
+    rt.frame(0.);
+    assert!(!disabled(&rt, "update-restart"));
+    assert!(rt.presented("update-sync").is_some());
+    rt.update(|s, _| s.exports = 1);
+    rt.frame(0.);
     assert!(disabled(&rt, "update-restart"));
     assert!(rt.presented("update-blocker").is_some());
     rt.update(|s, tx| {
-        s.cancel_scan();
+        s.exports = 0;
         s.edit_node(None, tx);
     });
     rt.frame(0.);

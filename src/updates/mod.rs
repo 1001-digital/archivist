@@ -377,10 +377,6 @@ impl State {
     }
 
     pub fn update_blocker(&self) -> Option<&'static str> {
-        if self.importing || self.scan.is_some() || !self.snap.pending.is_empty() || self.recovering
-        {
-            return Some("Wait for the current scan or pin to finish before restarting.");
-        }
         if !self.headless && self.node.is_none() {
             return Some("Wait for the local IPFS node to start before restarting.");
         }
@@ -469,6 +465,60 @@ mod tests {
         db.0.execute_batch("DROP TABLE resolved")?;
         assert!(Store::reopen(&path).is_err());
         assert!(db.files().is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "uses the bundled offline Kubo"]
+    fn replacement_resumes_an_interrupted_pin() -> anyhow::Result<()> {
+        use crate::{chain::Work, library::Engine};
+        use std::sync::atomic::Ordering;
+
+        let home = tempfile::tempdir()?;
+        let root = home.path();
+        let repo = root.join("kubo");
+        let cid = {
+            let daemon = Daemon::start(&repo, true)?;
+            let cid = crate::tests::local_add(&repo, "art.txt", b"artwork");
+            let db = Store::open(&root.join("library.sqlite"))?;
+            let mut lib = db.load()?;
+            let work = Work {
+                fingerprint: cid.clone(),
+                paths: vec![cid.clone()],
+                ..Default::default()
+            };
+            lib.add(vec![work], None, Default::default());
+            db.save_pin(&lib, &daemon.node.stat(&cid)?)?;
+            let mut worker = Engine {
+                db,
+                local: daemon.node.clone(),
+                snap: Default::default(),
+                revision: Default::default(),
+            };
+            let dir = root.join("updates");
+            fs::create_dir(&dir)?;
+            let revision = worker.revision.clone();
+            worker.reconcile(&lib, 0, |snap| {
+                if snap.pending == cid {
+                    runtime::write_checkpoint(&dir, lib.tag.clone(), &daemon.node).unwrap();
+                    // Interrupt at the same cancellation boundary as State::stop.
+                    revision.store(u64::MAX, Ordering::Release);
+                }
+            })?;
+            assert_eq!(worker.snap.pending, cid);
+            assert!(!daemon.node.pins()?.contains_key(&cid));
+            cid
+        };
+
+        let (db, lib, daemon) = preflight(root, true)?;
+        let mut worker = Engine {
+            db,
+            local: daemon.node.clone(),
+            snap: Default::default(),
+            revision: Default::default(),
+        };
+        worker.reconcile(&lib, 0, |_| {})?;
+        assert_eq!(daemon.node.pins()?[&cid], lib.tag);
         Ok(())
     }
 

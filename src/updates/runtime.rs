@@ -189,20 +189,22 @@ impl Runtime {
                 && self.platform.staged_digest().as_deref() == Some(digest),
             "Update no longer ready"
         );
-        let checkpoint = super::Checkpoint {
-            tag,
-            peer: node.id()?,
-        };
-        fs::write(
-            self.dir.join("restart.json"),
-            serde_json::to_vec(&checkpoint)?,
-        )?;
+        write_checkpoint(&self.dir, tag, &node)?;
         self.platform.install().map_err(anyhow::Error::msg)
     }
 
     pub fn failed(&self) -> bool {
         self.platform.take_last_apply_failure().is_some()
     }
+}
+
+pub(super) fn write_checkpoint(dir: &Path, tag: String, node: &crate::kubo::Node) -> Result<()> {
+    let checkpoint = super::Checkpoint {
+        tag,
+        peer: node.id()?,
+    };
+    fs::write(dir.join("restart.json"), serde_json::to_vec(&checkpoint)?)?;
+    Ok(())
 }
 
 pub(super) fn supervise() -> Result<()> {
