@@ -663,7 +663,7 @@ mod tests {
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let server = Server::new(doc, Some(Box::new(move || tx.send(()).unwrap()))).unwrap();
-        let agent = crate::kubo::client(4);
+        let agent = crate::http::direct_client(Duration::from_secs(4));
         let response = agent.get(&server.url).call().unwrap();
         let policy = response.headers()["content-security-policy"]
             .to_str()
@@ -736,7 +736,7 @@ mod tests {
             )
             .unwrap();
         });
-        let mut response = crate::kubo::client(4)
+        let mut response = crate::http::direct_client(Duration::from_secs(4))
             .get(server.url.replace("index.html", "media"))
             .header("range", "bytes=2-4")
             .call()?;
@@ -786,7 +786,7 @@ mod tests {
                 online,
             };
             let server = Server::new(doc, None).unwrap();
-            let agent = crate::kubo::client(4);
+            let agent = crate::http::direct_client(Duration::from_secs(4));
             let mut response = agent
                 .get(server.url.replace("index.html", "media"))
                 .header("range", "bytes=1-3")
@@ -851,7 +851,7 @@ fn local_stream_and_directory() {
     let entry = d.node.stat_mode(&path, true).unwrap();
     let doc = prepare(&d.node, &entry.cid, &path, false).unwrap();
     assert_eq!(doc.dir.as_deref(), Some(root.as_str()));
-    let agent = crate::kubo::client(4);
+    let agent = crate::http::direct_client(Duration::from_secs(4));
     let live = Server::new(prepare(&d.node, &root, &root, false).unwrap(), None).unwrap();
     assert_eq!(
         agent

@@ -1,6 +1,7 @@
 mod app;
 mod chain;
 mod connections;
+mod http;
 mod kubo;
 mod library;
 mod media;
